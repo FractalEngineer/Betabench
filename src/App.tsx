@@ -807,10 +807,10 @@ export default function App() {
               )}
             </div>
           </section>
-          {device && !identity?.simulated && (
+          {device && !identity?.simulated && !identity?.usbMotorKill && (
             <div className="notice warning">
-              Motor output persists after USB or browser loss. Keep a physical
-              power cutoff available.
+              Motor outputs can stay active if the USB connection drops. Keep a
+              physical power cutoff available.
             </div>
           )}
           {cliOpen && (

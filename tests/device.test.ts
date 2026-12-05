@@ -102,6 +102,33 @@ describe("stock capability discovery", () => {
       hx711: false,
     });
   });
+  it.each([
+    [[4, 5, 5], "", "4.5.5", false],
+    [[26, 6, 2], "2026.6.2", "2026.6.2", false],
+    [[26, 12, 0], "2026.12.0", "2026.12.0", false],
+    [[26, 12, 1], "2026.12.1-rc1", "2026.12.1-rc1", false],
+    [[26, 12, 1], "2026.12.1", "2026.12.1", true],
+    [[27, 6, 0], "", "2027.6.0", true],
+    [[27, 13, 0], "", "2027.13.0", false],
+  ])(
+    "reads firmware version %j %s and detects the USB motor-stop fix",
+    async (bytes, label, version, usbMotorKill) => {
+      const suffix = label
+        ? [label.length, ...new TextEncoder().encode(label)]
+        : [];
+      const { d } = controller({
+        [MSP.VERSION]: new Uint8Array([...bytes, ...suffix]),
+      });
+      await d.discover();
+      expect(d.identity).toMatchObject({ version, usbMotorKill });
+    },
+  );
+
+  it("keeps stock bench support when a controller returns an unrelated HX711 reply", async () => {
+    const { d } = controller({ [MSP.HX_SAMPLE]: new Uint8Array([1, 2]) });
+    await d.discover();
+    expect(d.identity.hx711).toBe(false);
+  });
   it("rejects armed, reversible and non-DShot controllers", async () => {
     for (const changes of [
       { [MSP.STATUS]: packed(10, (v) => v.setUint32(6, 1, true)) },
@@ -123,64 +150,75 @@ describe("stock capability discovery", () => {
       request.mock.calls.some(([command]) => command === MSP.SET_MOTOR),
     ).toBe(false);
   });
-  it("uses raw-only HX711 reads for browser tare, signed calibration and UID persistence", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-    let raw = 100,
-      sequence = 0;
-    const fixture = () =>
-      packed(18, (v) => {
-        v.setUint8(0, 1);
-        v.setUint8(1, 3);
-        v.setInt32(2, raw, true);
-        v.setUint32(6, ++sequence, true);
+  it.each([17, 18])(
+    "uses %i-byte HX711 reads for browser tare, signed calibration and UID persistence",
+    async (size) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
       });
-    const { d, request } = controller({ [MSP.HX_SAMPLE]: fixture() });
-    await d.discover();
-    expect(d.identity.hx711).toBe(true);
-    request.mockImplementation(async (command: number) =>
-      command === MSP.HX_SAMPLE ? fixture() : new Uint8Array(10),
-    );
-    const tare = d.tare();
-    await vi.advanceTimersByTimeAsync(1200);
-    await tare;
-    expect(d.calibration.offset).toBe(100);
-    await d.saveCalibration();
-    expect(d.calibration).toMatchObject({
-      offset: 100,
-      countsPerGram: 0,
-      saved: true,
-    });
-    const tareReloaded = controller({ [MSP.HX_SAMPLE]: fixture() }).d;
-    await tareReloaded.discover();
-    expect(tareReloaded.calibration).toEqual(d.calibration);
-    raw = -41900;
-    const calibrate = d.calibrate(100);
-    await vi.advanceTimersByTimeAsync(1200);
-    await calibrate;
-    expect(d.calibration.countsPerGram).toBe(-420);
-    await d.saveCalibration();
-    expect(d.calibration.saved).toBe(true);
-    const reconnected = controller({ [MSP.HX_SAMPLE]: fixture() }).d;
-    await reconnected.discover();
-    expect(reconnected.calibration).toEqual(d.calibration);
-    expect(
-      request.mock.calls
-        .filter(([c]) => c > 255)
-        .every(([c]) => c === MSP.HX_SAMPLE),
-    ).toBe(true);
-    const previous = { ...d.calibration };
-    raw = 0;
-    request.mockImplementation(async (command: number) => {
-      if (command === MSP.HX_SAMPLE) {
-        const b = fixture();
-        b[1] = 1;
-        return b;
-      }
-      return new Uint8Array(10);
-    });
-    await expect(d.tare()).rejects.toThrow("stale");
-    expect(d.calibration).toEqual(previous);
-  });
+      let raw = 100,
+        sequence = 0;
+      const offset = size - 17;
+      const fixture = () =>
+        packed(size, (v) => {
+          v.setUint8(0, 1);
+          if (offset) v.setUint8(1, 3);
+          v.setInt32(offset + 1, raw, true);
+          v.setUint32(offset + 5, ++sequence, true);
+        });
+      const uid = packed(12, (v) => v.setUint8(0, size));
+      const connect = () =>
+        controller({ [MSP.HX_SAMPLE]: fixture(), 160: uid });
+      const { d, request } = connect();
+      await d.discover();
+      expect(d.identity.hx711).toBe(true);
+      request.mockImplementation(async (command: number) =>
+        command === MSP.HX_SAMPLE ? fixture() : new Uint8Array(10),
+      );
+      const tare = d.tare();
+      await vi.advanceTimersByTimeAsync(1200);
+      await tare;
+      expect(d.calibration.offset).toBe(100);
+      await d.saveCalibration();
+      expect(d.calibration).toMatchObject({
+        offset: 100,
+        countsPerGram: 0,
+        saved: true,
+      });
+      const tareReloaded = connect().d;
+      await tareReloaded.discover();
+      expect(tareReloaded.calibration).toEqual(d.calibration);
+      raw = -41900;
+      const calibrate = d.calibrate(100);
+      await vi.advanceTimersByTimeAsync(1200);
+      await calibrate;
+      expect(d.calibration.countsPerGram).toBe(-420);
+      await d.saveCalibration();
+      expect(d.calibration.saved).toBe(true);
+      const reconnected = connect().d;
+      await reconnected.discover();
+      expect(reconnected.calibration).toEqual(d.calibration);
+      expect(
+        request.mock.calls
+          .filter(([c]) => c > 255)
+          .every(([c]) => c === MSP.HX_SAMPLE),
+      ).toBe(true);
+      const previous = { ...d.calibration };
+      raw = 0;
+      request.mockImplementation(async (command: number) => {
+        if (command === MSP.HX_SAMPLE) {
+          const b = fixture();
+          new DataView(b.buffer).setUint32(offset + 9, 251, true);
+          return b;
+        }
+        return new Uint8Array(10);
+      });
+      const stale = expect(d.tare()).rejects.toThrow("stale");
+      await vi.advanceTimersByTimeAsync(1200);
+      await stale;
+      expect(d.calibration).toEqual(previous);
+    },
+  );
 });
 describe("battery telemetry and reboot", () => {
   const batteryState = (current: number, voltage: number, drawn = 0) =>

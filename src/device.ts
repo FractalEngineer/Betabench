@@ -179,6 +179,23 @@ export class FlightController implements BenchDevice {
     if (variant !== "BTFL") throw Error("This device is not Betaflight");
     const version = await this.link.request(MSP.VERSION);
     view(version, 3);
+    const [major, month, patch] = version;
+    // CalVer builds report the year as an offset from 2000. API 1.47 added
+    // the full version string as a length-prefixed field after the three bytes.
+    const numericVersion = `${major >= 25 ? 2000 + major : major}.${month}.${patch}`;
+    const versionText =
+      version.length > 3
+        ? new TextDecoder().decode(version.subarray(4, 4 + version[3]))
+        : "";
+    const releaseVersion =
+      version.length === 3 ||
+      (version[3] === numericVersion.length && versionText === numericVersion);
+    // Betaflight #15866 first shipped in 2026.12.1.
+    const usbMotorKill =
+      releaseVersion &&
+      month >= 1 &&
+      month <= 12 &&
+      (major > 26 || (major === 26 && month === 12 && patch >= 1));
     const board = await this.link.request(MSP.BOARD);
     view(board, 4);
     const buildInfo = await this.link.request(5);
@@ -212,8 +229,8 @@ export class FlightController implements BenchDevice {
       throw Error("FC is armed. Disarm before connecting");
     let hx711 = false;
     try {
-      decodeHxSample(await this.link.request(MSP.HX_SAMPLE));
-      hx711 = true;
+      hx711 =
+        hxSampleOffset(await this.link.request(MSP.HX_SAMPLE)) !== undefined;
     } catch (e) {
       if (!(e instanceof Unsupported)) throw e;
     }
@@ -221,11 +238,14 @@ export class FlightController implements BenchDevice {
       name: new TextDecoder().decode(board.subarray(0, 4)),
       build,
       uid,
-      version: [...version.subarray(0, 3)].join("."),
+      version: versionText.startsWith(`${numericVersion}-`)
+        ? versionText
+        : numericVersion,
       api: `${api[1]}.${api[2]}`,
       motorCount,
       hx711,
       simulated: false,
+      usbMotorKill,
       voltageSource: battery[5],
       currentSource: battery[6],
     };
@@ -335,21 +355,23 @@ export class FlightController implements BenchDevice {
     const end = performance.now() + 1100;
     const values: number[] = [];
     let sequence: number | undefined;
+    // A single stale poll must not abort the capture: the sensor free-runs at a
+    // fixed rate, so one slow read can land between conversions. Collect what is
+    // fresh and only fail if nothing usable arrived in the whole window.
+    let reason = "reported no samples";
     while (performance.now() < end) {
       const s = decodeHxSample(await this.link.request(MSP.HX_SAMPLE));
-      if (
-        !(s.hxStatus & HX.CONFIGURED) ||
-        !(s.hxStatus & HX.FRESH) ||
-        s.hxStatus & HX.SATURATED ||
-        s.hxAgeMs > 250
-      )
-        throw Error("HX711 is missing, stale, or saturated");
-      if (s.hxSequence !== sequence) {
+      if (!(s.hxStatus & HX.CONFIGURED)) reason = "is not configured";
+      else if (s.hxStatus & HX.SATURATED) reason = "is saturated";
+      else if (!(s.hxStatus & HX.FRESH)) reason = "is stale";
+      else if (s.hxSequence !== sequence) {
         values.push(s.raw!);
         sequence = s.hxSequence;
+        reason = "";
       }
       await new Promise((r) => setTimeout(r, 20));
     }
+    if (!values.length) throw Error(`HX711 ${reason}`);
     return values;
   }
   async tare() {
@@ -412,29 +434,45 @@ export function decodeBatteryState(
   };
 }
 
+function hxSampleOffset(data: Uint8Array) {
+  const legacyFlags = HX.CONFIGURED | HX.FRESH | HX.SATURATED;
+  if (data.length === 17 && (data[0] & ~HX.CONFIGURED) === 0) return 0;
+  if (data.length === 18 && data[0] === 1 && (data[1] & ~legacyFlags) === 0)
+    return 1;
+}
+
 export function decodeHxSample(data: Uint8Array, calibration?: Calibration) {
-  const v = view(data, 18);
-  if (data.length !== 18 || data[0] !== 1)
+  const offset = hxSampleOffset(data);
+  if (offset === undefined)
     throw Error("Incompatible HX711 firmware; install the HX711-only build");
-  const status = data[1];
-  const raw = v.getInt32(2, true);
+  const v = view(data);
+  const flags = data[offset];
+  const configured = !!(flags & HX.CONFIGURED);
+  const raw = v.getInt32(offset + 1, true);
+  const sequence = v.getUint32(offset + 5, true);
+  const ageMs = v.getUint32(offset + 9, true);
   const fresh =
-    !!(status & HX.CONFIGURED) &&
-    !!(status & HX.FRESH) &&
-    !(status & HX.SATURATED) &&
-    v.getUint32(10, true) <= 250;
+    sequence > 0 && ageMs <= 250 && (offset === 0 || !!(flags & HX.FRESH));
+  const saturated =
+    raw === -8388608 || raw === 8388607 || !!(flags & HX.SATURATED);
+  const status =
+    (configured ? HX.CONFIGURED : 0) |
+    (fresh ? HX.FRESH : 0) |
+    (saturated ? HX.SATURATED : 0);
   const valid =
+    configured &&
     fresh &&
+    !saturated &&
     !!calibration &&
     Number.isFinite(calibration.offset) &&
     Number.isFinite(calibration.countsPerGram) &&
     Math.abs(calibration.countsPerGram) >= 0.0001;
   return {
-    fcTime: v.getUint32(14, true),
-    raw: status & HX.CONFIGURED ? raw : undefined,
+    fcTime: v.getUint32(offset + 13, true),
+    raw: configured ? raw : undefined,
     hxStatus: status,
-    hxSequence: v.getUint32(6, true),
-    hxAgeMs: v.getUint32(10, true),
+    hxSequence: sequence,
+    hxAgeMs: ageMs,
     hxValid: valid,
     thrustG: valid
       ? (raw - calibration!.offset) / calibration!.countsPerGram
@@ -451,6 +489,7 @@ export class Simulator implements BenchDevice {
     motorCount: 4,
     hx711: true,
     simulated: true,
+    usbMotorKill: true,
     voltageSource: 1,
     currentSource: 1,
   };

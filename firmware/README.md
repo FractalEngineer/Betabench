@@ -1,8 +1,8 @@
 # Optional HX711 firmware
 
-[FractalEngineer/betaflight — HX711](https://github.com/FractalEngineer/betaflight/tree/HX711) is based on upstream master `885f12404d4b8cb7e18d03b7847b325b4dcc725e`, with one commit on top. The fork's master is fast-forwarded to that base. Configuration submodule `0b73c1f29563e390b53c7f3ea631d26d6e969cde` and board targets are unchanged.
+The rebased [FractalEngineer/betaflight HX711 branch](https://github.com/FractalEngineer/betaflight/tree/HX711) is based on upstream master `b645882ee` and uses the 17-byte reply. Betabench also accepts the 18-byte reply from earlier builds.
 
-The feature adds only HX711 acquisition, configurable GPIO resources and a read-only MSP sample. The previous Betabench session, motor watchdog, combined telemetry and firmware calibration extensions have been removed. Motors use standard Betaflight MSP. Tare, calibration and run logging belong to the web app. The upstream pull request is [betaflight/betaflight#15868](https://github.com/betaflight/betaflight/pull/15868); review cleanup is committed on the fork branch. The `hx711-motor-kill` fork branch combines this driver with the USB-disconnect motor safety change for bench builds.
+The feature adds HX711 acquisition, configurable GPIO resources and a read-only MSP sample. Motors use standard Betaflight MSP. Tare, calibration and run logging belong to the web app. The USB-disconnect motor stop shipped separately in Betaflight 2026.12.1. [HX711 pull request](https://github.com/betaflight/betaflight/pull/15868) · [USB-disconnect fix](https://github.com/betaflight/betaflight/pull/15866)
 
 ## Build
 
@@ -15,13 +15,13 @@ git checkout HX711
 git submodule update --init src/config
 make arm_sdk_install
 make CONFIG=CLRACINGF4 -j8 # feature disabled by default
-make CONFIG=CLRACINGF4 EXTRA_FLAGS="-DUSE_HX711" -j8
+make CONFIG=CLRACINGF4 EXTRA_FLAGS="-DENABLE_HX711=1" -j8
 make test
 ```
 
-An external toolchain can be selected with `ARM_SDK_PREFIX=/absolute/path/bin/arm-none-eabi-`. Outputs are under `obj/`; copy each build's HEX before building another variant. The browser does not flash firmware. No board-specific build flags or default pin assignments are added.
+The build also accepts the legacy flag `-DUSE_HX711`. An external toolchain can be selected with `ARM_SDK_PREFIX=/absolute/path/bin/arm-none-eabi-`. Outputs are under `obj/`. Copy each build's HEX before building another variant.
 
-A reproducible GPL-3.0-or-later patch and final validation record accompany this guide. Apply it to the recorded base using:
+The archived GPL-3.0-or-later patch and validation record use the earlier firmware base. Apply that patch with:
 
 ```sh
 git checkout -b HX711 885f12404d4b8cb7e18d03b7847b325b4dcc725e
@@ -72,4 +72,4 @@ Firmware polls readiness and clocks 24 data bits plus the A/128 selection pulse.
 
 See [VALIDATION.md](VALIDATION.md). The firmware and web app have been exercised together on physical hardware, including the HX711 load cell. Keep the usual bench practice of starting without propellers when you change wiring or calibration.
 
-Standard Betaflight motor testing can retain its last throttle after USB loss or a browser crash. The HX711 feature does not add a motor watchdog; keep a physical power cutoff available.
+Motor-test outputs are stopped by the FC when the USB link drops during a motor test (upstream [betaflight/betaflight#15866](https://github.com/betaflight/betaflight/pull/15866), release 2026.12.1 and later). Betabench shows its physical-power-cutoff reminder only on firmware that predates that change. Keep a cutoff available on older builds.

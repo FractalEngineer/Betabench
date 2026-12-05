@@ -1,4 +1,77 @@
 import { test, expect } from "@playwright/test";
+import { frame, MSP } from "../src/protocol";
+
+for (const { version, bytes, warning } of [
+  { version: "2026.6.2", bytes: [26, 6, 2], warning: true },
+  { version: "2026.12.1", bytes: [26, 12, 1], warning: false },
+]) {
+  test(`shows the USB-disconnect warning appropriately on Betaflight ${version}`, async ({
+    page,
+  }) => {
+    const replies: Record<number, number[]> = {
+      [MSP.API]: [0, 1, 47],
+      [MSP.VARIANT]: [...Buffer.from("BTFL")],
+      [MSP.VERSION]: [...bytes, version.length, ...Buffer.from(version)],
+      [MSP.BOARD]: [...Buffer.from("CLRF")],
+      5: [...Buffer.from("Dec  2 202619:16:07966f47a")],
+      160: Array(12).fill(0),
+      [MSP.FEATURE]: [0, 0, 0, 0],
+      [MSP.MOTOR_CONFIG]: [0, 0, 208, 7, 232, 3, 4, 14, 0, 0],
+      90: [1, 1, 0, 6, 0, 0, 0, 0, 0, 0],
+      [MSP.BATTERY_CONFIG]: [33, 42, 35, 0, 0, 1, 1],
+      [MSP.BATTERY]: Array(11).fill(0),
+      [MSP.STATUS]: Array(10).fill(0),
+    };
+    const responses = Object.fromEntries(
+      [...Object.keys(replies).map(Number), MSP.HX_SAMPLE].map((command) => {
+        const response = frame(
+          command,
+          Uint8Array.from(replies[command] ?? []),
+        );
+        response[2] = command === MSP.HX_SAMPLE ? 33 : 62;
+        return [command, [...response]];
+      }),
+    );
+    await page.addInitScript((responses) => {
+      Object.defineProperty(navigator, "serial", {
+        value: {
+          requestPort: async () => {
+            let input: ReadableStreamDefaultController<Uint8Array>;
+            return {
+              open: async () => {},
+              close: async () => {},
+              readable: new ReadableStream<Uint8Array>({
+                start(controller) {
+                  input = controller;
+                },
+              }),
+              writable: new WritableStream<Uint8Array>({
+                write(request) {
+                  const command =
+                    request[1] === 88
+                      ? request[4] + 256 * request[5]
+                      : request[4];
+                  if (responses[command]) {
+                    input.enqueue(Uint8Array.from(responses[command]));
+                  }
+                },
+              }),
+            };
+          },
+        },
+      });
+    }, responses);
+    await page.goto("");
+    await page.getByRole("button", { name: "Connect FC" }).click();
+    await expect(
+      page.getByText(`Betaflight ${version}`, { exact: false }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("Motor outputs can stay active", { exact: false }),
+    ).toHaveCount(warning ? 1 : 0);
+  });
+}
+
 async function start(page: import("@playwright/test").Page) {
   await page.goto("");
   await page.getByRole("button", { name: "Try simulator" }).click();

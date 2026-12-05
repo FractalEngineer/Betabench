@@ -27,6 +27,7 @@ export type Identity = {
   motorCount: number;
   hx711: boolean;
   simulated: boolean;
+  usbMotorKill: boolean;
   voltageSource: number;
   currentSource: number;
 };
