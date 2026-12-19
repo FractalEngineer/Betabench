@@ -3,8 +3,13 @@ import {
   MetricSelector,
   type Metric,
 } from "./MeasurementsChart";
-import { loadUnits, type LoadUnit } from "./calibration";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import {
+  currentScaleFromReading,
+  loadUnits,
+  voltageScaleFromReading,
+  type LoadUnit,
+} from "./calibration";
+import { Fragment, lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   Activity,
   ArrowDownToLine,
@@ -25,12 +30,14 @@ import {
   Power,
   Radio,
   RefreshCw,
+  RotateCw,
   Save,
   Scale,
   Send,
   SlidersHorizontal,
   Sun,
   Terminal,
+  Thermometer,
   Trash2,
   Unplug,
   Zap,
@@ -63,7 +70,7 @@ function cliLines(text: string): CliLine[] {
     .map((line) => ({ kind: "out" as const, text: line }));
 }
 export default function App() {
-  const [tab, setTab] = useState<"bench" | "history" | "loadcell" | "cli">(
+  const [tab, setTab] = useState<"bench" | "history" | "calibration" | "cli">(
     "bench",
   );
   const [profiles, setProfiles] = useState<Profile[]>(presets);
@@ -89,12 +96,14 @@ export default function App() {
   const [cliIndex, setCliIndex] = useState(-1);
   const [cliOpen, setCliOpen] = useState(false);
   const [selectedMetrics, setSelectedMetrics] = useState<Metric[]>([
-    "current",
     "voltage",
-    "power",
-    "thrustG",
     "throttle",
+    "current",
+    "power",
     "efficiency",
+    "rpm",
+    "escTemp",
+    "thrustG",
   ]);
   const [loadUnit, setLoadUnit] = useState<LoadUnit>(() =>
     (localStorage.getItem("load-unit") as LoadUnit) in loadUnits
@@ -113,6 +122,9 @@ export default function App() {
   });
   const [mass, setMass] = useState(100);
   const [massDirty, setMassDirty] = useState(false);
+  const [measuredVoltage, setMeasuredVoltage] = useState("");
+  const [measuredCurrent, setMeasuredCurrent] = useState("");
+  const [meterStatus, setMeterStatus] = useState("");
   const controller = useRef<RunController | undefined>(undefined);
   const deviceRef = useRef<BenchDevice | undefined>(undefined);
   const runningRef = useRef(false);
@@ -236,6 +248,9 @@ export default function App() {
       if (deviceRef.current) await deviceRef.current.close();
       setEnabled(false);
       setSample({});
+      setMeasuredVoltage("");
+      setMeasuredCurrent("");
+      setMeterStatus("");
       if (simulated) {
         const d = new Simulator();
         setDevice(d);
@@ -277,6 +292,7 @@ export default function App() {
       deviceRef.current = undefined;
       setEnabled(false);
       setSample({});
+      setMeterStatus("");
       setStatus("Disconnected");
     });
   }
@@ -606,6 +622,11 @@ export default function App() {
           .reduce((gap, s, i) => Math.max(gap, s.t - samples[i].t), 0)
       : 0;
   const identity = device?.identity;
+  const activeMotorSelection =
+    held !== undefined && activeRun ? activeRun.selected : selected;
+  const activeMotors = [...activeMotorSelection].sort((a, b) => a - b);
+  const selectedMotorTelemetry =
+    activeMotors.length > 0 && identity?.motorTelemetrySupported !== false;
   const efficiency =
     sample.thrustG !== undefined &&
     sample.power !== undefined &&
@@ -621,6 +642,69 @@ export default function App() {
         ? "Simulator"
         : "Run"
       : "Live";
+  const overlaySeries = runs
+    .filter((r) => overlays.includes(r.id))
+    .map((r) => ({
+      id: r.id,
+      name: `${r.profile.name} ${new Date(r.startedAt).toLocaleTimeString()}`,
+      samples: r.samples,
+      motors: [...r.selected].sort((a, b) => a - b),
+    }));
+  const overlayMotorTelemetry = overlaySeries.some((s) => s.motors.length > 0);
+  const voltageMeter =
+    identity?.voltageSource === 1 ? device?.meterSettings?.voltage : undefined;
+  const currentMeter =
+    identity?.currentSource === 1 || identity?.currentSource === 2
+      ? device?.meterSettings?.current
+      : undefined;
+  let nextVoltageScale: number | undefined;
+  let voltageScaleError = "";
+  if (voltageMeter && measuredVoltage.trim() && sample.voltage !== undefined)
+    try {
+      nextVoltageScale = voltageScaleFromReading(
+        voltageMeter.scale,
+        Number(measuredVoltage),
+        sample.voltage,
+      );
+    } catch (e) {
+      voltageScaleError = e instanceof Error ? e.message : String(e);
+    }
+  let nextCurrentScale: number | undefined;
+  let currentScaleError = "";
+  if (currentMeter && measuredCurrent.trim() && sample.current !== undefined)
+    try {
+      // ADC offsets are stored in mA; virtual-current offsets are centiamps.
+      const currentOffset =
+        currentMeter.source === "virtual"
+          ? currentMeter.offset * 10
+          : currentMeter.offset;
+      nextCurrentScale = currentScaleFromReading(
+        currentMeter.scale,
+        Number(measuredCurrent),
+        sample.current,
+        currentOffset,
+      );
+    } catch (e) {
+      currentScaleError = e instanceof Error ? e.message : String(e);
+    }
+  async function applyVoltageScale() {
+    if (!device || nextVoltageScale === undefined) return;
+    setMeterStatus("");
+    await action(async () => {
+      await device.setVoltageScale(nextVoltageScale!);
+      setSample(await device.sample());
+      setMeterStatus(`Voltage scale saved: ${nextVoltageScale}`);
+    });
+  }
+  async function applyCurrentScale() {
+    if (!device || nextCurrentScale === undefined) return;
+    setMeterStatus("");
+    await action(async () => {
+      await device.setCurrentScale(nextCurrentScale!);
+      setSample(await device.sample());
+      setMeterStatus(`Current scale saved: ${nextCurrentScale}`);
+    });
+  }
   // Anything that talks to the FC has to wait for an open CLI session to close.
   const fcLocked = busy || cliOpen;
   function switchTab(value: typeof tab) {
@@ -693,7 +777,7 @@ export default function App() {
             [
               ["bench", "Test bench", <SlidersHorizontal size={17} />],
               ["history", "Run history", <Activity size={17} />],
-              ["loadcell", "Load cell", <Scale size={17} />],
+              ["calibration", "Calibration", <Scale size={17} />],
               ["cli", "CLI", <Terminal size={17} />],
             ] as const
           ).map(([key, label, icon]) => (
@@ -730,8 +814,8 @@ export default function App() {
               ? "Test bench"
               : tab === "history"
                 ? "Run history"
-                : tab === "loadcell"
-                  ? "Load cell"
+                : tab === "calibration"
+                  ? "Calibration"
                   : "Betaflight CLI"}
           </h1>
           <div className="actions">
@@ -1045,10 +1129,43 @@ export default function App() {
                     {rate.toFixed(1)} Hz · maximum gap {maxGap.toFixed(0)} ms
                   </span>
                 </div>
-                <div className="stats">
+                <div
+                  className={`stats${selectedMotorTelemetry ? " motor-telemetry" : ""}`}
+                >
                   {stat("Voltage", sample.voltage, "V", <Zap size={13} />)}
+                  {stat(
+                    "Throttle",
+                    sample.throttle ?? 0,
+                    "%",
+                    <SlidersHorizontal size={13} />,
+                    1,
+                  )}
                   {stat("Current", sample.current, "A", <Activity size={13} />)}
                   {stat("Power", sample.power, "W", <Gauge size={13} />)}
+                  {stat("Efficiency", efficiency, "g/W", <Radio size={13} />)}
+                  {selectedMotorTelemetry &&
+                    activeMotors.map((motor) => {
+                      const suffix =
+                        activeMotors.length > 1 ? ` ${motor + 1}` : "";
+                      return (
+                        <Fragment key={motor}>
+                          {stat(
+                            `RPM${suffix}`,
+                            sample.rpm?.[motor],
+                            "rpm",
+                            <RotateCw size={13} />,
+                            0,
+                          )}
+                          {stat(
+                            `ESC temp${suffix}`,
+                            sample.escTemperature?.[motor] ?? undefined,
+                            "°C",
+                            <Thermometer size={13} />,
+                            0,
+                          )}
+                        </Fragment>
+                      );
+                    })}
                   {stat(
                     "Thrust",
                     sample.thrustG === undefined
@@ -1058,20 +1175,13 @@ export default function App() {
                     <Scale size={13} />,
                     2,
                   )}
-                  {stat("Efficiency", efficiency, "g/W", <Radio size={13} />)}
-                  {stat(
-                    "Throttle",
-                    sample.throttle ?? 0,
-                    "%",
-                    <SlidersHorizontal size={13} />,
-                    1,
-                  )}
                 </div>
                 <div className="chart-toolbar">
                   <MetricSelector
                     selected={selectedMetrics}
                     onChange={setSelectedMetrics}
                     unit={loadUnit}
+                    showMotorTelemetry={selectedMotorTelemetry}
                   />
                   <div className="chart-control">
                     <span className="chart-state">
@@ -1098,7 +1208,12 @@ export default function App() {
                 </div>
                 <MeasurementsChart
                   series={[
-                    { id: "live", name: chartName, samples: chartSamples },
+                    {
+                      id: "live",
+                      name: chartName,
+                      samples: chartSamples,
+                      motors: activeMotors,
+                    },
                   ]}
                   selected={selectedMetrics}
                   unit={loadUnit}
@@ -1223,22 +1338,17 @@ export default function App() {
                       </article>
                     ))}
                   </div>
-                  {overlays.length > 0 && (
+                  {overlaySeries.length > 0 && (
                     <>
                       <h3>Run comparison</h3>
                       <MetricSelector
                         selected={selectedMetrics}
                         onChange={setSelectedMetrics}
                         unit={loadUnit}
+                        showMotorTelemetry={overlayMotorTelemetry}
                       />
                       <MeasurementsChart
-                        series={runs
-                          .filter((r) => overlays.includes(r.id))
-                          .map((r) => ({
-                            id: r.id,
-                            name: `${r.profile.name} ${new Date(r.startedAt).toLocaleTimeString()}`,
-                            samples: r.samples,
-                          }))}
+                        series={overlaySeries}
                         selected={selectedMetrics}
                         unit={loadUnit}
                       />
@@ -1248,11 +1358,11 @@ export default function App() {
               )}
             </section>
           )}
-          {tab === "loadcell" && (
+          {tab === "calibration" && (
             <div className="loadcell-grid">
               <section className="panel">
                 <div className="section-heading">
-                  <h2>Calibration</h2>
+                  <h2>Load cell</h2>
                   <label>
                     Units{" "}
                     <select
@@ -1285,7 +1395,11 @@ export default function App() {
                   {sample.hxValid
                     ? "Fresh measurement"
                     : identity?.hx711
-                      ? "Waiting for valid samples and calibration"
+                      ? !((sample.hxStatus ?? 0) & 1)
+                        ? "HX711 pins are not configured. Check the resource assignment and reboot."
+                        : sample.hxAgeMs === 0xffffffff
+                          ? "HX711 configured, but no conversion received. Check SCK/DOUT wiring and pin assignment."
+                          : "Waiting for valid samples and calibration"
                       : "Requires USE_HX711 firmware"}
                 </p>
                 <div className="calibration-steps">
@@ -1370,10 +1484,260 @@ export default function App() {
                   </div>
                   <div>
                     <dt>Sample age</dt>
-                    <dd>{sample.hxAgeMs ?? "—"} ms</dd>
+                    <dd>
+                      {sample.hxAgeMs === 0xffffffff
+                        ? "No sample yet"
+                        : `${sample.hxAgeMs ?? "—"} ms`}
+                    </dd>
                   </div>
                 </dl>
                 <p className="status">{busy ? "Capturing samples…" : status}</p>
+              </section>
+              <section className="panel power-calibration">
+                <div className="section-heading">
+                  <h2>Voltage & current</h2>
+                  <span>
+                    {device
+                      ? "Live FC readings"
+                      : "Connect a flight controller"}
+                  </span>
+                </div>
+                <div className="meter-live-grid">
+                  <div>
+                    <span>FC voltage</span>
+                    <strong>
+                      {fmt(sample.voltage)} <small>V</small>
+                    </strong>
+                  </div>
+                  <div>
+                    <span>FC current</span>
+                    <strong>
+                      {fmt(sample.current)} <small>A</small>
+                    </strong>
+                  </div>
+                </div>
+                <div className="meter-calibrations">
+                  <div className="meter-calibration">
+                    <div className="meter-calibration-heading">
+                      <h3>Voltage</h3>
+                      <span>vbat_scale</span>
+                    </div>
+                    {!device ? (
+                      <p className="subtle">
+                        Connect the FC to read its voltage scale.
+                      </p>
+                    ) : identity?.voltageSource !== 1 ? (
+                      <p className="subtle">
+                        Voltage meter is not configured as ADC.
+                      </p>
+                    ) : !voltageMeter ? (
+                      <p className="subtle">
+                        Voltage scale is unavailable from this FC.
+                      </p>
+                    ) : (
+                      <>
+                        <label className="meter-field">
+                          Measured voltage
+                          <span className="input-with-unit">
+                            <input
+                              aria-label="Measured voltage"
+                              type="number"
+                              inputMode="decimal"
+                              min="0.01"
+                              step="any"
+                              value={measuredVoltage}
+                              disabled={running || fcLocked}
+                              onChange={(e) =>
+                                setMeasuredVoltage(e.target.value)
+                              }
+                            />
+                            <span>V</span>
+                          </span>
+                        </label>
+                        <dl className="calibration-info meter-scale-info">
+                          <div>
+                            <dt>Current scale</dt>
+                            <dd>{voltageMeter.scale}</dd>
+                          </div>
+                          <div>
+                            <dt>New scale</dt>
+                            <dd>{nextVoltageScale ?? "—"}</dd>
+                          </div>
+                        </dl>
+                        {voltageScaleError && (
+                          <p role="alert">{voltageScaleError}</p>
+                        )}
+                        <button
+                          className={
+                            nextVoltageScale === undefined ? "" : "primary"
+                          }
+                          disabled={
+                            nextVoltageScale === undefined ||
+                            running ||
+                            busy ||
+                            cliOpen
+                          }
+                          onClick={() => void applyVoltageScale()}
+                        >
+                          Apply voltage scale
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  <div className="meter-calibration">
+                    <div className="meter-calibration-heading">
+                      <h3>Current</h3>
+                      <span>
+                        {currentMeter
+                          ? currentMeter.source === "adc"
+                            ? "ibata_scale"
+                            : "ibatv_scale"
+                          : "scale"}
+                      </span>
+                    </div>
+                    {!device ? (
+                      <p className="subtle">
+                        Connect the FC to read its current scale.
+                      </p>
+                    ) : identity?.currentSource === 3 ? (
+                      <p className="subtle">
+                        ESC current is calibrated by the ESC.
+                      </p>
+                    ) : identity?.currentSource === 4 ? (
+                      <p className="subtle">
+                        MSP current source has no FC scale.
+                      </p>
+                    ) : !currentMeter ? (
+                      <p className="subtle">
+                        {identity?.currentSource
+                          ? "Current scale is unavailable from this FC."
+                          : "No current meter is configured."}
+                      </p>
+                    ) : (
+                      <>
+                        <label className="meter-field">
+                          Measured current
+                          <span className="input-with-unit">
+                            <input
+                              aria-label="Measured current"
+                              type="number"
+                              inputMode="decimal"
+                              min="0.01"
+                              step="any"
+                              value={measuredCurrent}
+                              disabled={running || fcLocked}
+                              onChange={(e) =>
+                                setMeasuredCurrent(e.target.value)
+                              }
+                            />
+                            <span>A</span>
+                          </span>
+                        </label>
+                        <dl className="calibration-info meter-scale-info">
+                          <div>
+                            <dt>Current scale</dt>
+                            <dd>{currentMeter.scale}</dd>
+                          </div>
+                          <div>
+                            <dt>
+                              Offset (
+                              {currentMeter.source === "adc" ? "mA" : "cA"})
+                            </dt>
+                            <dd>{currentMeter.offset}</dd>
+                          </div>
+                          <div>
+                            <dt>New scale</dt>
+                            <dd>{nextCurrentScale ?? "—"}</dd>
+                          </div>
+                        </dl>
+                        {currentScaleError && (
+                          <p role="alert">{currentScaleError}</p>
+                        )}
+                        <button
+                          className={
+                            nextCurrentScale === undefined ? "" : "primary"
+                          }
+                          disabled={
+                            nextCurrentScale === undefined ||
+                            running ||
+                            busy ||
+                            cliOpen
+                          }
+                          onClick={() => void applyCurrentScale()}
+                        >
+                          Apply current scale
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div className="calibration-motor-spin">
+                  <div className="section-heading">
+                    <h3>Motor spin</h3>
+                    <span>
+                      {!device
+                        ? "Connect a flight controller"
+                        : enabled
+                          ? "Sliders drive the motors directly"
+                          : "Enable outputs to draw current"}
+                    </span>
+                  </div>
+                  {device ? (
+                    <>
+                      <label className="enable-check">
+                        <input
+                          type="checkbox"
+                          checked={enabled}
+                          disabled={!device || running || fcLocked}
+                          onChange={(e) => {
+                            setEnabled(e.target.checked);
+                            if (!e.target.checked && manualArmed.current)
+                              void releaseManual();
+                          }}
+                        />
+                        <span>
+                          Bench is secured and ready.
+                          <small>Enable outputs for motor spin.</small>
+                        </span>
+                      </label>
+                      <div className="motor-sliders">
+                        {manual.map((value, i) => (
+                          <label className="motor-slider" key={i}>
+                            <span>M{i + 1}</span>
+                            <input
+                              type="range"
+                              min="0"
+                              max="100"
+                              step="1"
+                              value={value}
+                              disabled={!enabled || running}
+                              aria-label={`Motor ${i + 1} throttle`}
+                              onChange={(e) =>
+                                void setManualMotor(i, Number(e.target.value))
+                              }
+                            />
+                            <output>{value}%</output>
+                          </label>
+                        ))}
+                      </div>
+                      <div className="actions calibration-stop">
+                        <button
+                          className="stop-button"
+                          disabled={running}
+                          onClick={() => void stop()}
+                        >
+                          <CircleStop size={16} /> STOP ALL MOTORS
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <p className="subtle">
+                      Connect a flight controller to spin motors and load the
+                      current sensor.
+                    </p>
+                  )}
+                  {meterStatus && <p className="status">{meterStatus}</p>}
+                </div>
               </section>
               <Suspense
                 fallback={<section className="panel">Loading targets…</section>}
@@ -1389,6 +1753,11 @@ export default function App() {
                   disableFeatures={
                     device?.transport && !running
                       ? disableFcResources
+                      : undefined
+                  }
+                  rebootFc={
+                    device?.reboot && !running && !cliOpen
+                      ? rebootFc
                       : undefined
                   }
                 />

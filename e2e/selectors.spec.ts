@@ -40,7 +40,7 @@ test("target search starts empty, requires selection, supports keyboard and clea
   page,
 }) => {
   await page.goto("");
-  await page.getByRole("button", { name: "Load cell", exact: true }).click();
+  await page.getByRole("button", { name: "Calibration", exact: true }).click();
   const target = page.getByRole("combobox", {
     name: "Flight controller target",
     exact: true,
@@ -74,7 +74,7 @@ test("target search starts empty, requires selection, supports keyboard and clea
   await target.press("Escape");
   await expect(target).toHaveAttribute("aria-expanded", "false");
   await page.reload();
-  await page.getByRole("button", { name: "Load cell", exact: true }).click();
+  await page.getByRole("button", { name: "Calibration", exact: true }).click();
   await expect(target).toHaveValue("");
 });
 
@@ -83,7 +83,7 @@ test("detect keeps the selected target and its pad dropdowns", async ({
 }) => {
   await page.goto("");
   await page.getByRole("button", { name: "Try simulator" }).click();
-  await page.getByRole("button", { name: "Load cell", exact: true }).click();
+  await page.getByRole("button", { name: "Calibration", exact: true }).click();
   const target = page.getByRole("combobox", {
     name: "Flight controller target",
     exact: true,
@@ -105,7 +105,7 @@ test("disables selected FC resource consumers with an optional backup", async ({
 }) => {
   await page.goto("");
   await page.getByRole("button", { name: "Try simulator" }).click();
-  await page.getByRole("button", { name: "Load cell", exact: true }).click();
+  await page.getByRole("button", { name: "Calibration", exact: true }).click();
   const disable = page.getByRole("button", { name: "Disable selected" });
   await expect(disable).toBeDisabled();
   await page.getByRole("checkbox", { name: "GPS", exact: true }).check();

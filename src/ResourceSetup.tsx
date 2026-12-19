@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Download, Power, Search, Upload } from "lucide-react";
+import { Download, Power, RefreshCw, Search, Upload } from "lucide-react";
 import { ComboBox } from "./ComboBox";
 import data from "./targets.json";
 import { hx711Pins, resourceCli, resourcePads, type Pad } from "./resources";
@@ -25,11 +25,13 @@ export function ResourceSetup({
   detect,
   backupDiff,
   disableFeatures,
+  rebootFc,
 }: {
   writeCli?: (lines: string[]) => Promise<void>;
   detect?: () => Promise<string>;
   backupDiff?: () => Promise<void>;
   disableFeatures?: (lines: string[]) => Promise<void>;
+  rebootFc?: () => Promise<void>;
 }) {
   const [name, setName] = useState("");
   const [query, setQuery] = useState("");
@@ -47,6 +49,7 @@ export function ResourceSetup({
   const [backupBusy, setBackupBusy] = useState(false);
   const [cleanupBusy, setCleanupBusy] = useState(false);
   const [cleanupStatus, setCleanupStatus] = useState("");
+  const [rebooting, setRebooting] = useState(false);
   useEffect(() => {
     setCopied(false);
     setWriteStatus("");
@@ -168,6 +171,18 @@ export function ResourceSetup({
       setCleanupStatus(e instanceof Error ? e.message : String(e));
     } finally {
       setCleanupBusy(false);
+    }
+  }
+  async function runReboot() {
+    if (!rebootFc || rebooting) return;
+    setRebooting(true);
+    setWriteStatus("");
+    try {
+      await rebootFc();
+    } catch (e) {
+      setWriteStatus(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRebooting(false);
     }
   }
   return (
@@ -360,6 +375,16 @@ export function ResourceSetup({
                     }
                   >
                     <Upload size={14} /> {writing ? "Writing…" : "Write to FC"}
+                  </button>
+                )}
+                {rebootFc && (
+                  <button
+                    type="button"
+                    disabled={writing || rebooting}
+                    onClick={() => void runReboot()}
+                  >
+                    <RefreshCw size={14} />{" "}
+                    {rebooting ? "Rebooting…" : "Reboot FC"}
                   </button>
                 )}
               </div>

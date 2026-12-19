@@ -548,18 +548,22 @@ main {
 }
 .stats {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 3px;
+  overflow: hidden;
   margin-bottom: 16px;
 }
+.stats.motor-telemetry {
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+}
 .stat {
+  background: var(--surface);
   padding: 13px 12px;
   min-width: 0;
   border-right: 1px solid var(--border);
-}
-.stat:last-child {
-  border: 0;
+  border-bottom: 1px solid var(--border);
 }
 .stat-label {
   display: flex;
@@ -747,6 +751,119 @@ main {
   grid-template-columns: 1fr 1fr;
   gap: 18px;
   align-items: start;
+}
+.loadcell-grid > .wiring {
+  grid-column: 1 / -1;
+}
+.meter-live-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.meter-live-grid > div {
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 12px;
+  min-width: 0;
+}
+.meter-live-grid span {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
+.meter-live-grid strong {
+  display: block;
+  margin-top: 6px;
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.meter-live-grid small {
+  font-size: 11px;
+  margin-left: 4px;
+  color: var(--muted);
+}
+.meter-calibrations {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+.meter-calibration {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  min-width: 0;
+}
+.meter-calibration-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.meter-calibration-heading span {
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.meter-field {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+.input-with-unit {
+  display: flex;
+  align-items: stretch;
+}
+.input-with-unit input {
+  flex: 1;
+  min-width: 0;
+  border-radius: 3px 0 0 3px;
+}
+.input-with-unit > span {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-left: 0;
+  border-radius: 0 3px 3px 0;
+  background: var(--control);
+  color: var(--muted);
+}
+.meter-scale-info {
+  margin-bottom: 12px;
+}
+.meter-scale-info > div {
+  padding-top: 8px;
+}
+.meter-calibration > button {
+  width: 100%;
+}
+.meter-calibration > p[role="alert"] {
+  color: #f07676;
+  font-size: 12px;
+  margin-bottom: 10px;
+}
+.calibration-motor-spin {
+  border-top: 1px solid var(--border);
+  margin-top: 18px;
+  padding-top: 16px;
+}
+.calibration-motor-spin .section-heading {
+  margin-bottom: 8px;
+}
+.calibration-motor-spin .enable-check {
+  margin: 10px 0 14px;
+}
+.calibration-stop {
+  margin-top: 12px;
+}
+.calibration-stop .stop-button {
+  width: auto;
+  margin: 0;
 }
 .loadcell-reading {
   font-size: 46px;
@@ -937,17 +1054,9 @@ pre {
   .setup-panel .run-button {
     margin: 0;
   }
-  .stats {
+  .stats,
+  .stats.motor-telemetry {
     grid-template-columns: repeat(3, 1fr);
-  }
-  .stat {
-    border-bottom: 1px solid var(--border);
-  }
-  .stat:nth-child(3) {
-    border-right: 0;
-  }
-  .stat:nth-child(n + 4) {
-    border-bottom: 0;
   }
   .loadcell-grid {
     grid-template-columns: 1fr;
@@ -1075,20 +1184,12 @@ pre {
   .table-label {
     font-size: 10px;
   }
-  .stats {
+  .stats,
+  .stats.motor-telemetry {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .stat {
     padding: 10px;
-  }
-  .stat:nth-child(3) {
-    border-right: 1px solid var(--border);
-  }
-  .stat:nth-child(even) {
-    border-right: 0;
-  }
-  .stat:nth-child(4) {
-    border-bottom: 1px solid var(--border);
   }
   .stat-value {
     font-size: 21px;
@@ -1117,6 +1218,10 @@ pre {
   }
   .pad-selects {
     gap: 8px;
+  }
+  .meter-calibrations {
+    grid-template-columns: 1fr;
+    gap: 12px;
   }
   .floating-stop {
     bottom: 12px;

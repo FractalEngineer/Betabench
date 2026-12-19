@@ -2,7 +2,9 @@ import "fake-indexeddb/auto";
 import { it, expect } from "vitest";
 import {
   captureStatistics,
+  currentScaleFromReading,
   tareCalibration,
+  voltageScaleFromReading,
   weightCalibration,
   loadUnits,
 } from "../src/calibration";
@@ -35,4 +37,13 @@ it("saves independently per FC UID and keeps log units in grams", async () => {
   expect(1000 * loadUnits.kg.factor).toBe(1);
   expect(1000 * loadUnits.N.factor).toBeCloseTo(9.80665);
   expect(453.59237 * loadUnits.lbf.factor).toBeCloseTo(1);
+});
+it("calculates voltage and current meter scales from meter readings", () => {
+  expect(voltageScaleFromReading(110, 17, 16.8)).toBe(111);
+  expect(voltageScaleFromReading(110, 0, 16.8)).toBeUndefined();
+  expect(() => voltageScaleFromReading(1, 1000, 1)).toThrow();
+  expect(currentScaleFromReading(400, 6, 5.65)).toBe(377);
+  expect(currentScaleFromReading(400, 6, 5.65, 500)).toBe(375);
+  expect(currentScaleFromReading(0, 6, 5.65)).toBeUndefined();
+  expect(() => currentScaleFromReading(16000, 0.01, 100)).toThrow();
 });

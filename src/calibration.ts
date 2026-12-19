@@ -34,6 +34,53 @@ export function weightCalibration(
     );
   return { ...current, countsPerGram: delta / grams, saved: false };
 }
+export function voltageScaleFromReading(
+  currentScale: number,
+  measured: number,
+  reported: number,
+) {
+  if (
+    !Number.isFinite(currentScale) ||
+    !Number.isFinite(measured) ||
+    !Number.isFinite(reported) ||
+    currentScale <= 0 ||
+    measured <= 0 ||
+    reported <= 0
+  )
+    return undefined;
+  const scale = Math.round((currentScale * measured) / reported);
+  if (scale < 1 || scale > 255)
+    throw Error("Calculated voltage scale must be between 1 and 255");
+  return scale;
+}
+export function currentScaleFromReading(
+  currentScale: number,
+  measured: number,
+  reported: number,
+  offset = 0,
+) {
+  if (
+    !Number.isFinite(currentScale) ||
+    !Number.isFinite(measured) ||
+    !Number.isFinite(reported) ||
+    !Number.isFinite(offset) ||
+    currentScale === 0 ||
+    measured <= 0 ||
+    reported <= 0
+  )
+    return undefined;
+  // Betaflight reports (mV * 10000 / scale + offset_mA) / 1000 amps.
+  const measuredMilliAmps = measured * 1000 - offset;
+  const reportedMilliAmps = reported * 1000 - offset;
+  if (measuredMilliAmps <= 0 || reportedMilliAmps <= 0)
+    throw Error("Current is too low relative to the meter offset");
+  const scale = Math.round(
+    (currentScale * reportedMilliAmps) / measuredMilliAmps,
+  );
+  if (scale === 0 || Math.abs(scale) > 16000)
+    throw Error("Calculated current scale must be between -16000 and 16000");
+  return scale;
+}
 export const loadUnits = {
   g: { label: "g", factor: 1 },
   kg: { label: "kg", factor: 0.001 },

@@ -18,6 +18,22 @@ export type Calibration = {
   countsPerGram: number;
   saved: boolean;
 };
+export type VoltageMeterSettings = {
+  id: number;
+  scale: number;
+  divider: number;
+  multiplier: number;
+};
+export type CurrentMeterSettings = {
+  id: number;
+  source: "adc" | "virtual";
+  scale: number;
+  offset: number;
+};
+export type MeterSettings = {
+  voltage?: VoltageMeterSettings;
+  current?: CurrentMeterSettings;
+};
 export type Identity = {
   build?: string;
   uid?: string;
@@ -25,6 +41,8 @@ export type Identity = {
   version: string;
   api: string;
   motorCount: number;
+  motorPoleCount?: number;
+  motorTelemetrySupported?: boolean;
   hx711: boolean;
   simulated: boolean;
   usbMotorKill: boolean;
@@ -70,6 +88,7 @@ export type Run = {
 export interface BenchDevice {
   identity: Identity;
   calibration?: Calibration;
+  meterSettings?: MeterSettings;
   begin(): Promise<void>;
   motors(values: number[]): Promise<boolean | void>;
   stop(): Promise<void>;
@@ -79,5 +98,7 @@ export interface BenchDevice {
   tare(): Promise<void>;
   calibrate(grams: number): Promise<void>;
   saveCalibration(): Promise<void>;
+  setVoltageScale(scale: number): Promise<void>;
+  setCurrentScale(scale: number): Promise<void>;
   close(): Promise<void>;
 }

@@ -125,8 +125,8 @@ export function csv(run: Run) {
   ];
   return [
     head.join(","),
-    ...run.samples.map((s) =>
-      [
+    ...run.samples.map((s) => {
+      return [
         s.t,
         s.fcTime,
         s.throttle,
@@ -146,8 +146,8 @@ export function csv(run: Run) {
         s.latencyMs,
       ]
         .map(quote)
-        .join(","),
-    ),
+        .join(",");
+    }),
   ].join("\r\n");
 }
 export function validateRun(value: unknown): Run {
@@ -196,6 +196,12 @@ export function validateRun(value: unknown): Run {
     ] as const)
       if (s[key] !== undefined && !Number.isFinite(s[key]))
         throw Error("Invalid measurement value");
+    for (const key of ["rpm", "escTemperature"] as const)
+      if (
+        s[key] !== undefined &&
+        (!Array.isArray(s[key]) || !s[key].every((n) => Number.isFinite(n)))
+      )
+        throw Error("Invalid motor telemetry");
   }
   return { ...structuredClone(r), profile };
 }

@@ -19,6 +19,8 @@ for (const { version, bytes, warning } of [
       [MSP.MOTOR_CONFIG]: [0, 0, 208, 7, 232, 3, 4, 14, 0, 0],
       90: [1, 1, 0, 6, 0, 0, 0, 0, 0, 0],
       [MSP.BATTERY_CONFIG]: [33, 42, 35, 0, 0, 1, 1],
+      [MSP.VOLTAGE_METER_CONFIG]: [1, 5, 10, 0, 110, 10, 1],
+      [MSP.CURRENT_METER_CONFIG]: [1, 6, 10, 1, 144, 1, 0, 0],
       [MSP.BATTERY]: Array(11).fill(0),
       [MSP.STATUS]: Array(10).fill(0),
     };

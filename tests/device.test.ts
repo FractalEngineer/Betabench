@@ -3,6 +3,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   FlightController,
   SerialLink,
+  Simulator,
   Unsupported,
   decodeBatteryState,
 } from "../src/device";
@@ -80,14 +81,24 @@ describe("stock capability discovery", () => {
       [MSP.MOTOR_CONFIG]: new Uint8Array([0, 0, 208, 7, 232, 3, 4, 14, 0, 0]),
       90: new Uint8Array([1, 1, 0, 6, 0, 0, 0, 0, 0, 0]),
       [MSP.BATTERY_CONFIG]: new Uint8Array([33, 42, 35, 0, 0, 1, 1]),
+      [MSP.VOLTAGE_METER_CONFIG]: new Uint8Array([1, 5, 10, 0, 110, 10, 1]),
+      [MSP.CURRENT_METER_CONFIG]: new Uint8Array([1, 6, 10, 1, 144, 1, 244, 1]),
       [MSP.STATUS]: new Uint8Array(10),
+      [MSP.MOTOR]: new Uint8Array(16),
       ...changes,
     };
-    const request = vi.fn(async (command: number) => {
-      if (command === MSP.HX_SAMPLE && !(MSP.HX_SAMPLE in changes))
-        throw new Unsupported("not implemented");
-      return responses[command] ?? new Uint8Array();
-    });
+    const request = vi.fn(
+      async (
+        command: number,
+        _payload?: Uint8Array,
+        _priority?: number,
+        _timeoutMs?: number,
+      ) => {
+        if (command === MSP.HX_SAMPLE && !(MSP.HX_SAMPLE in changes))
+          throw new Unsupported("not implemented");
+        return responses[command] ?? new Uint8Array();
+      },
+    );
     return {
       d: new FlightController({ request } as unknown as SerialLink),
       request,
@@ -128,6 +139,64 @@ describe("stock capability discovery", () => {
     const { d } = controller({ [MSP.HX_SAMPLE]: new Uint8Array([1, 2]) });
     await d.discover();
     expect(d.identity.hx711).toBe(false);
+  });
+  it("reads ADC voltage and current meter settings from MSP", async () => {
+    const { d } = controller();
+    await d.discover();
+    expect(d.meterSettings).toEqual({
+      voltage: { id: 10, scale: 110, divider: 10, multiplier: 1 },
+      current: { id: 10, source: "adc", scale: 400, offset: 500 },
+    });
+  });
+  it("reads the active virtual current meter settings", async () => {
+    const { d } = controller({
+      [MSP.BATTERY_CONFIG]: new Uint8Array([33, 42, 35, 0, 0, 1, 2]),
+      [MSP.CURRENT_METER_CONFIG]: new Uint8Array([
+        2, 6, 10, 1, 144, 1, 0, 0, 6, 80, 0, 44, 1, 100, 0,
+      ]),
+    });
+    await d.discover();
+    expect(d.meterSettings.current).toEqual({
+      id: 80,
+      source: "virtual",
+      scale: 300,
+      offset: 100,
+    });
+  });
+  it("reads per-motor ESC telemetry with mechanical RPM", async () => {
+    const motorConfig = new Uint8Array(10);
+    motorConfig[6] = 4;
+    motorConfig[7] = 14;
+    motorConfig[8] = 1;
+    const motorTelemetry = packed(1 + 4 * 13, (v) => {
+      v.setUint8(0, 4);
+      for (let i = 0; i < 4; i++) {
+        v.setUint32(1 + i * 13, 1000 * (i + 1), true);
+        v.setUint8(7 + i * 13, 40 + i);
+      }
+    });
+    const { d, request } = controller({
+      [MSP.MOTOR_CONFIG]: motorConfig,
+      [MSP.BATTERY]: new Uint8Array(11),
+      [MSP.STATUS]: new Uint8Array(10),
+      [MSP.MOTOR_TELEMETRY]: motorTelemetry,
+    });
+    await d.discover();
+    expect(d.identity).toMatchObject({
+      motorPoleCount: 14,
+      motorTelemetrySupported: true,
+    });
+    const edt = request.mock.calls.find(
+      ([command]) => command === MSP.SEND_DSHOT_COMMAND,
+    );
+    expect(edt).toBeTruthy();
+    expect([...(edt![1] ?? [])]).toEqual([1, 0xff, 1, 13]);
+    expect(edt![2]).toBe(2);
+    expect(edt![3]).toBe(500);
+    let sample;
+    for (let i = 0; i < 5; i++) sample = await d.sample();
+    expect(sample!.rpm).toEqual([1000, 2000, 3000, 4000]);
+    expect(sample!.escTemperature).toEqual([40, 41, 42, 43]);
   });
   it("rejects armed, reversible and non-DShot controllers", async () => {
     for (const changes of [
@@ -217,6 +286,21 @@ describe("stock capability discovery", () => {
       await vi.advanceTimersByTimeAsync(1200);
       await stale;
       expect(d.calibration).toEqual(previous);
+
+      request.mockImplementation(async (command: number) => {
+        if (command === MSP.HX_SAMPLE) {
+          return packed(17, (v) => {
+            v.setUint8(0, 1);
+            v.setUint32(9, 0xffffffff, true);
+          });
+        }
+        return new Uint8Array(10);
+      });
+      const noSample = expect(d.tare()).rejects.toThrow(
+        "has not produced a sample",
+      );
+      await vi.advanceTimersByTimeAsync(1200);
+      await noSample;
     },
   );
 });
@@ -265,5 +349,38 @@ describe("battery telemetry and reboot", () => {
     const d = new FlightController({ request } as unknown as SerialLink);
     await d.reboot();
     expect(request.mock.calls.at(-1)![0]).toBe(MSP.REBOOT);
+  });
+  it("writes voltage and current scales and persists them through EEPROM", async () => {
+    const request = vi.fn(
+      async (
+        _command: number,
+        _payload: Uint8Array,
+        _priority?: number,
+        _timeoutMs?: number,
+      ) => new Uint8Array(),
+    );
+    const d = new FlightController({ request } as unknown as SerialLink);
+    d.identity = { ...new Simulator().identity };
+    d.meterSettings = {
+      voltage: { id: 10, scale: 110, divider: 10, multiplier: 1 },
+      current: { id: 10, source: "adc", scale: 400, offset: 500 },
+    };
+    await d.setVoltageScale(120);
+    expect(request.mock.calls[0][0]).toBe(MSP.SET_VOLTAGE_METER_CONFIG);
+    expect([...request.mock.calls[0][1]]).toEqual([10, 120, 10, 1]);
+    expect(request.mock.calls[1][0]).toBe(MSP.EEPROM_WRITE);
+    expect(d.meterSettings.voltage?.scale).toBe(120);
+
+    request.mockClear();
+    await d.setCurrentScale(350);
+    expect(request.mock.calls[0][0]).toBe(MSP.SET_CURRENT_METER_CONFIG);
+    expect([...request.mock.calls[0][1]]).toEqual([10, 94, 1, 244, 1]);
+    expect(request.mock.calls[1][0]).toBe(MSP.EEPROM_WRITE);
+    expect(d.meterSettings.current).toEqual({
+      id: 10,
+      source: "adc",
+      scale: 350,
+      offset: 500,
+    });
   });
 });

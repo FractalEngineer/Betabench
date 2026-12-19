@@ -2,7 +2,15 @@ import { loadCalibration, persistCalibration } from "./storage";
 import { tareCalibration, weightCalibration } from "./calibration";
 import { MSP, HX, Parser, frame, packed, view } from "./protocol";
 import type { CliTransport } from "./cli";
-import type { BenchDevice, Calibration, Identity, Sample } from "./types";
+import type {
+  BenchDevice,
+  Calibration,
+  CurrentMeterSettings,
+  Identity,
+  MeterSettings,
+  Sample,
+  VoltageMeterSettings,
+} from "./types";
 
 type Job = {
   command: number;
@@ -164,9 +172,14 @@ export class SerialLink {
 export class FlightController implements BenchDevice {
   identity!: Identity;
   calibration: Calibration = { offset: 0, countsPerGram: 0, saved: false };
+  meterSettings: MeterSettings = {};
   private tared = false;
   private telemetryCounter = 0;
-  private motorTelemetry?: { rpm: number[]; escTemperature: number[] };
+  private dshotTelemetryEnabled = false;
+  private motorTelemetry?: {
+    rpm: number[];
+    escTemperature: number[];
+  };
   constructor(readonly link: SerialLink) {}
   async discover() {
     const api = await this.link.request(MSP.API);
@@ -213,7 +226,9 @@ export class FlightController implements BenchDevice {
     view(config, 10);
     // MOTOR_CONFIG exposes count and telemetry flags; ADVANCED_CONFIG exposes protocol.
     this.motorTelemetrySupported = !!(config[8] || config[9]);
+    this.dshotTelemetryEnabled = !!config[8];
     const motorCount = config[6];
+    const motorPoleCount = config[7] || 14;
     if (motorCount < 1 || motorCount > 8)
       throw Error("Unsupported motor count");
     const advanced = await this.link.request(90);
@@ -243,6 +258,8 @@ export class FlightController implements BenchDevice {
         : numericVersion,
       api: `${api[1]}.${api[2]}`,
       motorCount,
+      motorPoleCount,
+      motorTelemetrySupported: this.motorTelemetrySupported,
       hx711,
       simulated: false,
       usbMotorKill,
@@ -256,13 +273,82 @@ export class FlightController implements BenchDevice {
       Number.isFinite(saved.countsPerGram)
     )
       this.calibration = { ...saved, saved: true };
+    try {
+      this.meterSettings.voltage = await this.readVoltageMeterSettings();
+    } catch (e) {
+      if (!(e instanceof Unsupported)) throw e;
+    }
+    try {
+      this.meterSettings.current = await this.readCurrentMeterSettings();
+    } catch (e) {
+      if (!(e instanceof Unsupported)) throw e;
+    }
+    if (this.dshotTelemetryEnabled) {
+      await this.ensureStopped();
+      await this.enableExtendedDshotTelemetry();
+    }
     return this;
+  }
+  private async readVoltageMeterSettings(): Promise<
+    VoltageMeterSettings | undefined
+  > {
+    if (this.identity.voltageSource !== 1) return undefined;
+    const data = await this.link.request(MSP.VOLTAGE_METER_CONFIG);
+    if (!data.length) return undefined;
+    let offset = 1;
+    for (let i = 0; i < data[0]; i++) {
+      if (offset >= data.length) break;
+      const length = data[offset];
+      if (length < 5 || offset + 1 + length > data.length)
+        throw Error("Truncated MSP voltage meter configuration");
+      const id = data[offset + 1];
+      const type = data[offset + 2];
+      // VOLTAGE_METER_ID_BATTERY_1 / ADC resistor divider.
+      if (id === 10 && type === 0)
+        return {
+          id,
+          scale: data[offset + 3],
+          divider: data[offset + 4],
+          multiplier: data[offset + 5],
+        };
+      offset += 1 + length;
+    }
+    return undefined;
+  }
+  private async readCurrentMeterSettings(): Promise<
+    CurrentMeterSettings | undefined
+  > {
+    const source = this.identity.currentSource;
+    if (source !== 1 && source !== 2) return undefined;
+    const id = source === 1 ? 10 : 80;
+    const type = source === 1 ? 1 : 0;
+    const data = await this.link.request(MSP.CURRENT_METER_CONFIG);
+    if (!data.length) return undefined;
+    let offset = 1;
+    for (let i = 0; i < data[0]; i++) {
+      if (offset >= data.length) break;
+      const length = data[offset];
+      if (length < 6 || offset + 1 + length > data.length)
+        throw Error("Truncated MSP current meter configuration");
+      if (data[offset + 1] === id && data[offset + 2] === type) {
+        const v = view(data, offset + 7);
+        return {
+          id,
+          source: source === 1 ? "adc" : "virtual",
+          scale: v.getInt16(offset + 3, true),
+          offset: v.getInt16(offset + 5, true),
+        };
+      }
+      offset += 1 + length;
+    }
+    return undefined;
   }
 
   async begin() {
     await this.ensureStopped();
     await this.link.request(MSP.ARMING_DISABLE, new Uint8Array([1, 0]), 2);
     await this.motors(Array(this.identity.motorCount).fill(1000));
+    await this.enableExtendedDshotTelemetry();
   }
   async motors(values: number[]) {
     if (
@@ -329,6 +415,21 @@ export class FlightController implements BenchDevice {
     };
   }
   private motorTelemetrySupported = true;
+  // Betaflight only sends the DShot EDT enable command while arming. Betabench
+  // drives motors disarmed, so send it explicitly whenever outputs are idle.
+  private async enableExtendedDshotTelemetry() {
+    if (!this.dshotTelemetryEnabled) return;
+    try {
+      await this.link.request(
+        MSP.SEND_DSHOT_COMMAND,
+        new Uint8Array([1, 0xff, 1, 13]),
+        2,
+        500,
+      );
+    } catch (e) {
+      if (!(e instanceof Unsupported)) throw e;
+    }
+  }
   private async optionalMotorTelemetry() {
     if (!this.motorTelemetrySupported) return;
     try {
@@ -344,8 +445,10 @@ export class FlightController implements BenchDevice {
       }
       this.motorTelemetry = { rpm, escTemperature };
     } catch (e) {
-      if (e instanceof Unsupported) this.motorTelemetrySupported = false;
-      else throw e;
+      if (e instanceof Unsupported) {
+        this.motorTelemetrySupported = false;
+        this.identity.motorTelemetrySupported = false;
+      } else throw e;
     }
   }
 
@@ -363,6 +466,7 @@ export class FlightController implements BenchDevice {
       const s = decodeHxSample(await this.link.request(MSP.HX_SAMPLE));
       if (!(s.hxStatus & HX.CONFIGURED)) reason = "is not configured";
       else if (s.hxStatus & HX.SATURATED) reason = "is saturated";
+      else if (s.hxSequence === 0) reason = "has not produced a sample";
       else if (!(s.hxStatus & HX.FRESH)) reason = "is stale";
       else if (s.hxSequence !== sequence) {
         values.push(s.raw!);
@@ -406,6 +510,43 @@ export class FlightController implements BenchDevice {
     )
       throw Error("Calibration save verification failed");
     this.calibration = saved;
+  }
+  async setVoltageScale(scale: number) {
+    const settings = this.meterSettings.voltage;
+    if (this.identity.voltageSource !== 1 || !settings)
+      throw Error("Voltage scale is only available for the ADC voltage meter");
+    if (!Number.isInteger(scale) || scale < 1 || scale > 255)
+      throw Error("Voltage scale must be an integer from 1 to 255");
+    const payload = packed(4, (v) => {
+      v.setUint8(0, settings.id);
+      v.setUint8(1, scale);
+      v.setUint8(2, settings.divider);
+      v.setUint8(3, settings.multiplier);
+    });
+    await this.link.request(MSP.SET_VOLTAGE_METER_CONFIG, payload, 2, 500);
+    this.meterSettings = {
+      ...this.meterSettings,
+      voltage: { ...settings, scale },
+    };
+    await this.link.request(MSP.EEPROM_WRITE, new Uint8Array(), 3, 3000);
+  }
+  async setCurrentScale(scale: number) {
+    const settings = this.meterSettings.current;
+    if (!settings)
+      throw Error("Current scale is only available for ADC or virtual current");
+    if (!Number.isInteger(scale) || scale === 0 || Math.abs(scale) > 16000)
+      throw Error("Current scale must be an integer from -16000 to 16000");
+    const payload = packed(5, (v) => {
+      v.setUint8(0, settings.id);
+      v.setInt16(1, scale, true);
+      v.setInt16(3, settings.offset, true);
+    });
+    await this.link.request(MSP.SET_CURRENT_METER_CONFIG, payload, 2, 500);
+    this.meterSettings = {
+      ...this.meterSettings,
+      current: { ...settings, scale },
+    };
+    await this.link.request(MSP.EEPROM_WRITE, new Uint8Array(), 3, 3000);
   }
   get transport(): CliTransport {
     return this.link;
@@ -487,6 +628,8 @@ export class Simulator implements BenchDevice {
     version: "2026.6.1",
     api: "1.47",
     motorCount: 4,
+    motorPoleCount: 14,
+    motorTelemetrySupported: true,
     hx711: true,
     simulated: true,
     usbMotorKill: true,
@@ -494,6 +637,10 @@ export class Simulator implements BenchDevice {
     currentSource: 1,
   };
   calibration: Calibration = { offset: 0, countsPerGram: 420, saved: true };
+  meterSettings: MeterSettings = {
+    voltage: { id: 10, scale: 110, divider: 10, multiplier: 1 },
+    current: { id: 10, source: "adc", scale: 400, offset: 0 },
+  };
   private values = [1000, 1000, 1000, 1000];
   private active = false;
   private sequence = 0;
@@ -511,14 +658,21 @@ export class Simulator implements BenchDevice {
   async sample() {
     const loads = this.values.map((v) => (v - 1000) / 1000);
     const total = loads.reduce((a, b) => a + b, 0);
-    const current = 0.15 + loads.reduce((a, b) => a + 22 * b * b, 0);
-    const voltage = 16.8 - current * 0.014;
+    const trueCurrent = 0.15 + loads.reduce((a, b) => a + 22 * b * b, 0);
+    const trueVoltage = 16.8 - trueCurrent * 0.014;
+    const voltageScale = this.meterSettings.voltage?.scale ?? 110;
+    const currentScale = this.meterSettings.current?.scale ?? 400;
+    const currentOffset = this.meterSettings.current?.offset ?? 0;
+    const voltage = trueVoltage * (voltageScale / 110);
+    const current = trueCurrent * (400 / currentScale) + currentOffset / 1000;
+    const rpm = loads.map((p) => Math.round(p * 26000));
     return {
       fcTime: Math.floor(performance.now() * 1000) >>> 0,
       voltage,
       current,
       power: current * voltage,
-      rpm: loads.map((p) => Math.round(p * 26000)),
+      rpm,
+      escTemperature: loads.map((p, i) => Math.round(24 + 55 * p * p + i * 2)),
       thrustG: loads.reduce((a, b) => a + 850 * b * b, 0),
       raw: Math.round(total * 850 * 420),
       hxSequence: ++this.sequence,
@@ -548,6 +702,36 @@ export class Simulator implements BenchDevice {
   }
   async saveCalibration() {
     this.calibration = { ...this.calibration, saved: true };
+  }
+  async setVoltageScale(scale: number) {
+    if (!Number.isInteger(scale) || scale < 1 || scale > 255)
+      throw Error("Voltage scale must be an integer from 1 to 255");
+    this.meterSettings = {
+      ...this.meterSettings,
+      voltage: {
+        ...(this.meterSettings.voltage ?? {
+          id: 10,
+          divider: 10,
+          multiplier: 1,
+        }),
+        scale,
+      },
+    };
+  }
+  async setCurrentScale(scale: number) {
+    if (!Number.isInteger(scale) || scale === 0 || Math.abs(scale) > 16000)
+      throw Error("Current scale must be an integer from -16000 to 16000");
+    this.meterSettings = {
+      ...this.meterSettings,
+      current: {
+        ...(this.meterSettings.current ?? {
+          id: 10,
+          source: "adc",
+          offset: 0,
+        }),
+        scale,
+      },
+    };
   }
   get transport(): CliTransport {
     return this;

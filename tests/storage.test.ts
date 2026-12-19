@@ -36,9 +36,13 @@ describe("local results", () => {
   it("exports units and leaves missing measurements empty", () => {
     const r = run();
     r.samples[0].current = 1.25;
+    r.samples[0].rpm = [2100, 0];
+    r.samples[0].escTemperature = [42, 40];
     const text = csv(r);
     expect(text).toContain("voltage_V,current_A,power_W");
+    expect(text).toContain("rpm,esc_temperature_C");
     expect(text.split("\r\n")[1]).toContain(',,"1.25",');
+    expect(text.split("\r\n")[1]).toContain('"2100;0","42;40"');
     expect(text).not.toContain("undefined");
   });
   it("imports complete JSON snapshots and rejects malformed readings", () => {

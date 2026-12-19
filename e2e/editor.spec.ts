@@ -59,7 +59,7 @@ test("metric toggles, units, target/pad selection and custom CLI", async ({
     ).toBeChecked();
   await page.getByLabel("Show Voltage", { exact: true }).uncheck();
   await expect(page.getByLabel("Show Current", { exact: true })).toBeChecked();
-  await page.getByRole("button", { name: "Load cell", exact: true }).click();
+  await page.getByRole("button", { name: "Calibration", exact: true }).click();
   await page.getByLabel("Load cell units").selectOption("N");
   await expect(page.getByLabel("Known calibration load")).toHaveValue(
     "0.980665",
@@ -148,7 +148,7 @@ test("metric toggles, units, target/pad selection and custom CLI", async ({
     "Choose different GPIO pads",
   );
   await page.reload();
-  await page.getByRole("button", { name: "Load cell", exact: true }).click();
+  await page.getByRole("button", { name: "Calibration", exact: true }).click();
   await expect(page.getByLabel("Load cell units")).toHaveValue("N");
   await page.getByRole("button", { name: "Light theme", exact: true }).click();
   await expect(page.locator(".app-shell")).toHaveAttribute(

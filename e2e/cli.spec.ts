@@ -78,7 +78,7 @@ test("manual sliders, the CLI tab and writing resources to the FC", async ({
   await page.getByRole("button", { name: "Close CLI" }).click();
   await expect(output).toContainText("leaving CLI mode");
   await expect(page.getByRole("button", { name: "Open CLI" })).toBeVisible();
-  await page.getByRole("button", { name: "Load cell", exact: true }).click();
+  await page.getByRole("button", { name: "Calibration", exact: true }).click();
   // Detect reads the live resource map, including any existing HX711 pins.
   await page.getByRole("button", { name: "Detect", exact: true }).click();
   await expect(page.getByText(/HX711 already assigned/)).toBeVisible();
@@ -93,12 +93,14 @@ test("manual sliders, the CLI tab and writing resources to the FC", async ({
   await page.getByRole("option", { name: "CLRACINGF4", exact: true }).click();
   await page.getByRole("button", { name: "Write to FC" }).click();
   await expect(page.getByText(/Written and saved/)).toBeVisible();
-  await page.getByRole("button", { name: "CLI", exact: true }).click();
-  await page.getByRole("button", { name: "Reboot FC" }).click();
+  const reboot = page.getByRole("button", {
+    name: "Reboot FC",
+    exact: true,
+  });
+  await expect(reboot).toBeVisible();
+  await reboot.click();
   await expect(
-    page.getByText("Connect a flight controller to open its CLI.", {
-      exact: true,
-    }),
+    page.getByRole("button", { name: "Connect FC", exact: true }),
   ).toBeVisible();
   expect(errors).toEqual([]);
 });
