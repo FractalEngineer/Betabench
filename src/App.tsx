@@ -59,6 +59,9 @@ const fmt = (v: number | undefined, d = 2) =>
   v === undefined || !Number.isFinite(v) ? "—" : v.toFixed(d);
 const LIVE_WINDOW_MS = 30000;
 const LIVE_LIMIT = 4000;
+// Recharts is the heaviest main-thread work. Match the active-run repaint
+// cadence to the 5 Hz live poll so motor-command watchdog messages have room.
+const RUN_RENDER_INTERVAL_MS = 200;
 type CliLine = { kind: "in" | "out" | "error"; text: string };
 const CLI_LOG_LIMIT = 600;
 // The CLI echoes what we type, so the raw session text is shown as-is, the way a
@@ -96,14 +99,14 @@ export default function App() {
   const [cliIndex, setCliIndex] = useState(-1);
   const [cliOpen, setCliOpen] = useState(false);
   const [selectedMetrics, setSelectedMetrics] = useState<Metric[]>([
-    "voltage",
     "throttle",
+    "voltage",
     "current",
     "power",
+    "thrustG",
     "efficiency",
     "rpm",
     "escTemp",
-    "thrustG",
   ]);
   const [loadUnit, setLoadUnit] = useState<LoadUnit>(() =>
     (localStorage.getItem("load-unit") as LoadUnit) in loadUnits
@@ -136,6 +139,7 @@ export default function App() {
   const cliRef = useRef<CliSession | undefined>(undefined);
   const input = useRef<HTMLInputElement>(null);
   const renderAt = useRef(0);
+  const chartReset = useRef(false);
   async function refresh() {
     setRuns(await store.runs());
   }
@@ -307,10 +311,9 @@ export default function App() {
       runningRef.current = true;
       setRunning(true);
       setTab("bench");
-      setLive([]);
-      setHeld(undefined);
       liveStart.current = undefined;
       manualArmed.current = false;
+      chartReset.current = false;
       const c = new RunController(
         device,
         profile,
@@ -318,11 +321,16 @@ export default function App() {
         notes,
         (run, message) => {
           if (
-            performance.now() - renderAt.current > 80 ||
+            performance.now() - renderAt.current > RUN_RENDER_INTERVAL_MS ||
             run.state !== "running" ||
             message !== "Running"
           ) {
             renderAt.current = performance.now();
+            if (run.samples.length && !chartReset.current) {
+              chartReset.current = true;
+              setLive([]);
+              setHeld(undefined);
+            }
             setActiveRun({ ...run, samples: [...run.samples] });
             setStatus(message);
             setSample(run.samples.at(-1) ?? {});
@@ -635,7 +643,7 @@ export default function App() {
       : undefined;
   // The graph follows live telemetry until a run resets it, then holds the
   // recorded sequence until the user resumes.
-  const chartSamples = held ?? (running ? samples : live);
+  const chartSamples = held ?? (running && samples.length > 0 ? samples : live);
   const chartName =
     running || (held !== undefined && activeRun)
       ? identity?.simulated
@@ -1132,7 +1140,6 @@ export default function App() {
                 <div
                   className={`stats${selectedMotorTelemetry ? " motor-telemetry" : ""}`}
                 >
-                  {stat("Voltage", sample.voltage, "V", <Zap size={13} />)}
                   {stat(
                     "Throttle",
                     sample.throttle ?? 0,
@@ -1140,8 +1147,18 @@ export default function App() {
                     <SlidersHorizontal size={13} />,
                     1,
                   )}
+                  {stat("Voltage", sample.voltage, "V", <Zap size={13} />)}
                   {stat("Current", sample.current, "A", <Activity size={13} />)}
                   {stat("Power", sample.power, "W", <Gauge size={13} />)}
+                  {stat(
+                    "Thrust",
+                    sample.thrustG === undefined
+                      ? undefined
+                      : sample.thrustG * loadUnits[loadUnit].factor,
+                    loadUnit,
+                    <Scale size={13} />,
+                    2,
+                  )}
                   {stat("Efficiency", efficiency, "g/W", <Radio size={13} />)}
                   {selectedMotorTelemetry &&
                     activeMotors.map((motor) => {
@@ -1166,15 +1183,6 @@ export default function App() {
                         </Fragment>
                       );
                     })}
-                  {stat(
-                    "Thrust",
-                    sample.thrustG === undefined
-                      ? undefined
-                      : sample.thrustG * loadUnits[loadUnit].factor,
-                    loadUnit,
-                    <Scale size={13} />,
-                    2,
-                  )}
                 </div>
                 <div className="chart-toolbar">
                   <MetricSelector

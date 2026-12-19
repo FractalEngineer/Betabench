@@ -10,14 +10,14 @@ import {
 import type { Sample } from "./types";
 import { loadUnits, type LoadUnit } from "./calibration";
 export const metrics = {
-  voltage: { label: "Voltage", unit: "V", color: "#ff5757" },
   throttle: { label: "Throttle", unit: "%", color: "#ffbb00" },
+  voltage: { label: "Voltage", unit: "V", color: "#ff5757" },
   current: { label: "Current", unit: "A", color: "#3b82f6" },
   power: { label: "Power", unit: "W", color: "#a855f7" },
+  thrustG: { label: "Thrust", unit: "g", color: "#35c581" },
   efficiency: { label: "Efficiency", unit: "g/W", color: "#14b8a6" },
   rpm: { label: "RPM", unit: "rpm", color: "#84cc16" },
   escTemp: { label: "ESC temp", unit: "°C", color: "#f97316" },
-  thrustG: { label: "Thrust", unit: "g", color: "#35c581" },
 } as const;
 export type Metric = keyof typeof metrics;
 export const metricOrder = Object.keys(metrics) as Metric[];

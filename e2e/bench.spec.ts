@@ -145,70 +145,70 @@ test("ESC telemetry follows the selected motors with numbered readings", async (
   const stats = page.locator(".stats");
   const labels = stats.locator(".stat-label");
   await expect(labels).toHaveText([
-    "Voltage",
     "Throttle",
+    "Voltage",
     "Current",
     "Power",
+    "Thrust",
     "Efficiency",
     "RPM",
     "ESC temp",
-    "Thrust",
   ]);
   await expect(page.locator(".metric-selector label")).toHaveText([
-    "Voltage (V)",
     "Throttle (%)",
+    "Voltage (V)",
     "Current (A)",
     "Power (W)",
+    "Thrust (g)",
     "Efficiency (g/W)",
     "RPM (rpm)",
     "ESC temp (°C)",
-    "Thrust (g)",
   ]);
   await expect(page.getByLabel("Show ESC temp", { exact: true })).toBeChecked();
   await expect(page.getByLabel("Show RPM", { exact: true })).toBeChecked();
 
   await page.getByRole("button", { name: "M2", exact: true }).click();
   await expect(labels).toHaveText([
-    "Voltage",
     "Throttle",
+    "Voltage",
     "Current",
     "Power",
+    "Thrust",
     "Efficiency",
     "RPM 1",
     "ESC temp 1",
     "RPM 2",
     "ESC temp 2",
-    "Thrust",
   ]);
   await expect(page.getByLabel("Show ESC temp", { exact: true })).toBeChecked();
   await expect(page.getByLabel("Show RPM", { exact: true })).toBeChecked();
 
   await page.getByRole("button", { name: "M1", exact: true }).click();
   await expect(labels).toHaveText([
-    "Voltage",
     "Throttle",
+    "Voltage",
     "Current",
     "Power",
+    "Thrust",
     "Efficiency",
     "RPM",
     "ESC temp",
-    "Thrust",
   ]);
   await expect(labels.filter({ hasText: /^ESC temp 2$/ })).toHaveCount(0);
   await expect(labels.filter({ hasText: /^RPM 2$/ })).toHaveCount(0);
 
   await page.getByRole("button", { name: "M3", exact: true }).click();
   await expect(labels).toHaveText([
-    "Voltage",
     "Throttle",
+    "Voltage",
     "Current",
     "Power",
+    "Thrust",
     "Efficiency",
     "RPM 2",
     "ESC temp 2",
     "RPM 3",
     "ESC temp 3",
-    "Thrust",
   ]);
   await expect(labels.filter({ hasText: /^ESC temp$/ })).toHaveCount(0);
   await expect(labels.filter({ hasText: /^RPM$/ })).toHaveCount(0);

@@ -61,11 +61,38 @@ export class RunController {
         await this.device.stop();
         return;
       }
+      this.throttle = 0;
+      this.outputs = Array(this.device.identity.motorCount).fill(1000);
+      this.transmitted = [...this.outputs];
+      const initial = await this.device.sample();
+      if (this.halted) {
+        await this.device.stop();
+        return;
+      }
+      this.run.samples.push({
+        ...initial,
+        t: 0,
+        throttle: 0,
+        requestedOutputs: [...this.outputs],
+        outputs: [...this.transmitted],
+        fcOutputs: initial.outputs.length ? initial.outputs : undefined,
+      });
+      this.update(this.run, "Running");
+      // Commit the first run frame before the motor-command worker exists so
+      // its heavier chart render cannot delay the 250 ms delivery watchdog.
+      await new Promise<void>((resolve) => {
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        } else setTimeout(resolve, 0);
+      });
+      if (this.halted) {
+        await this.device.stop();
+        return;
+      }
       this.started = performance.now();
       this.lastTelemetry = this.started;
       this.lastSave = this.started;
       this.run.startedAt = new Date().toISOString();
-      this.update(this.run, "Running");
       this.worker = new Worker(new URL("./runner.worker.ts", import.meta.url), {
         type: "module",
       });
