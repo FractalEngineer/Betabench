@@ -237,6 +237,9 @@ test("history comparison notes pick order, hover deltas and peak snapshots", asy
     await page.getByLabel("Notes").fill(notes);
     await page.getByLabel("Bench is secured and ready.").check();
     await page.getByRole("button", { name: /Run profile/ }).click();
+    await expect(page.getByText("● RECORDING", { exact: true })).toBeVisible({
+      timeout: 10000,
+    });
     await expect(
       page.getByText("Profile complete", { exact: true }),
     ).toBeVisible({ timeout: 15000 });
