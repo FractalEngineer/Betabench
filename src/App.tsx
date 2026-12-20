@@ -646,15 +646,19 @@ export default function App() {
   }
   const samples = activeRun?.samples ?? [];
   const elapsed = samples.at(-1)?.t ?? 0;
+  // The graph follows live telemetry until a run resets it, then holds the
+  // recorded sequence until the user resumes.
+  const chartSamples = held ?? (running && samples.length > 0 ? samples : live);
   const rate =
-    samples.length > 1
-      ? ((samples.length - 1) * 1000) / (samples.at(-1)!.t - samples[0].t)
+    chartSamples.length > 1
+      ? ((chartSamples.length - 1) * 1000) /
+        (chartSamples.at(-1)!.t - chartSamples[0].t)
       : 0;
   const maxGap =
-    samples.length > 1
-      ? samples
+    chartSamples.length > 1
+      ? chartSamples
           .slice(1)
-          .reduce((gap, s, i) => Math.max(gap, s.t - samples[i].t), 0)
+          .reduce((gap, s, i) => Math.max(gap, s.t - chartSamples[i].t), 0)
       : 0;
   const identity = device?.identity;
   const activeMotorSelection =
@@ -668,9 +672,6 @@ export default function App() {
     sample.power > 0
       ? sample.thrustG / sample.power
       : undefined;
-  // The graph follows live telemetry until a run resets it, then holds the
-  // recorded sequence until the user resumes.
-  const chartSamples = held ?? (running && samples.length > 0 ? samples : live);
   const chartName =
     running || (held !== undefined && activeRun)
       ? identity?.simulated
@@ -1166,8 +1167,13 @@ export default function App() {
                           : "STOPPING"
                       : "LIVE VIEW"}
                   </span>
-                  <span>
-                    {rate.toFixed(1)} Hz · maximum gap {maxGap.toFixed(0)} ms
+                  <span
+                    className="telemetry-rate"
+                    title="Achieved sample rate and longest interval between consecutive samples in the displayed trace. In live view this is the polling rate; during a run it is the actual logging rate. A gap above the expected period means a sample was delayed or missed."
+                  >
+                    {chartSamples.length > 1 ? rate.toFixed(1) : "—"} Hz
+                    telemetry · longest gap{" "}
+                    {chartSamples.length > 1 ? maxGap.toFixed(0) : "—"} ms
                   </span>
                 </div>
                 <div

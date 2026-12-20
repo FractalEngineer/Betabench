@@ -8,8 +8,16 @@ test("the live plot runs, resets on a run and holds until resumed", async ({
   await expect(page.locator(".chart-state")).toHaveText("LIVE");
   await expect(page.locator(".chart")).toBeVisible();
   await expect(page.locator(".chart path.recharts-curve")).not.toHaveCount(0);
+  const telemetryRate = page.locator(".telemetry-rate");
+  await expect(telemetryRate).toHaveText(
+    /^[1-9]\d*\.\d Hz telemetry · longest gap [1-9]\d* ms$/,
+  );
+  await expect(telemetryRate).toHaveAttribute("title", /displayed trace/);
   await page.getByRole("button", { name: "Stop the plot" }).click();
   await expect(page.locator(".chart-state")).toHaveText("HOLD");
+  await expect(telemetryRate).toHaveText(
+    /^[1-9]\d*\.\d Hz telemetry · longest gap [1-9]\d* ms$/,
+  );
   await page.getByRole("button", { name: "Run the plot" }).click();
   await expect(page.locator(".chart-state")).toHaveText("LIVE");
   await page
