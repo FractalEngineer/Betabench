@@ -101,6 +101,19 @@ export function download(
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+export function exportFilename(run: Run, extension: "csv" | "json") {
+  const raw = run.notes.trim() || run.profile.name.trim() || run.id;
+  let base = raw
+    .replace(/[<>:"/\\|?*\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^\.+|\.+$/g, "")
+    .trim()
+    .slice(0, 120)
+    .trim()
+    .replace(/\.+$/g, "");
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(base)) base = `${base}_`;
+  return `${base || run.id}.${extension}`;
+}
 export function csv(run: Run) {
   const quote = (v: unknown) =>
     v === undefined || v === null ? "" : `"${String(v).replaceAll('"', '""')}"`;

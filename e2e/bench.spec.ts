@@ -307,4 +307,35 @@ test("history comparison notes pick order, hover deltas and peak snapshots", asy
   await expect(
     tooltip.locator(".tooltip-table tbody small").first(),
   ).toHaveText(/^(?:[+-]?\d+\.\d%|—)$/);
+
+  const selectAll = page.getByRole("checkbox", {
+    name: "Select all saved runs",
+    exact: true,
+  });
+  await expect(selectAll).toBeChecked();
+  await selectAll.uncheck();
+  await expect(checks.nth(0)).not.toBeChecked();
+  await expect(
+    page.getByRole("button", { name: "Download selected CSV", exact: true }),
+  ).toBeDisabled();
+  const singleDownload = page.waitForEvent("download");
+  await rows.nth(0).getByRole("button", { name: "CSV", exact: true }).click();
+  expect((await singleDownload).suggestedFilename()).toBe("Heavy prop.csv");
+
+  await selectAll.check();
+  await expect(checks.nth(0)).toBeChecked();
+  const downloads: string[] = [];
+  page.on("download", (item) => downloads.push(item.suggestedFilename()));
+  await page
+    .getByRole("button", { name: "Download selected CSV", exact: true })
+    .click();
+  await expect
+    .poll(() => downloads.filter((name) => name.endsWith(".csv")).sort())
+    .toEqual(["Baseline prop.csv", "Heavy prop.csv", "Race prop.csv"]);
+  await page
+    .getByRole("button", { name: "Download selected JSON", exact: true })
+    .click();
+  await expect
+    .poll(() => downloads.filter((name) => name.endsWith(".json")).sort())
+    .toEqual(["Baseline prop.json", "Heavy prop.json", "Race prop.json"]);
 });

@@ -48,7 +48,7 @@ import { CliSession } from "./cli";
 import { presets, duplicate, duration, validateProfile } from "./profiles";
 import { FlightController, SerialLink, Simulator } from "./device";
 import { RunController } from "./runner";
-import { store, download, csv, validateRun } from "./storage";
+import { store, download, csv, exportFilename, validateRun } from "./storage";
 import { ProfileEditor } from "./ProfileEditor";
 import { ComboBox } from "./ComboBox";
 
@@ -165,11 +165,18 @@ export default function App() {
   const manualChain = useRef<Promise<void>>(Promise.resolve());
   const cliRef = useRef<CliSession | undefined>(undefined);
   const input = useRef<HTMLInputElement>(null);
+  const selectAllRuns = useRef<HTMLInputElement>(null);
   const renderAt = useRef(0);
   const chartReset = useRef(false);
   async function refresh() {
     setRuns(await store.runs());
   }
+  useEffect(() => {
+    const selected = runs.filter((run) => overlays.includes(run.id)).length;
+    if (selectAllRuns.current)
+      selectAllRuns.current.indeterminate =
+        selected > 0 && selected < runs.length;
+  }, [tab, runs, overlays]);
   useEffect(() => {
     void Promise.all([store.profiles(), store.runs()])
       .then(([p, r]) => {
@@ -678,21 +685,20 @@ export default function App() {
         ? "Simulator"
         : "Run"
       : "Live";
-  const overlaySeries = overlays.flatMap((id) => {
+  const selectedRuns = overlays.flatMap((id) => {
     const run = runs.find((r) => r.id === id);
-    return run
-      ? [
-          {
-            id: run.id,
-            name: `${run.profile.name} ${new Date(run.startedAt).toLocaleTimeString()}`,
-            notes: run.notes.trim() || undefined,
-            samples: run.samples,
-            motors: [...run.selected].sort((a, b) => a - b),
-          },
-        ]
-      : [];
+    return run ? [run] : [];
   });
+  const overlaySeries = selectedRuns.map((run) => ({
+    id: run.id,
+    name: `${run.profile.name} ${new Date(run.startedAt).toLocaleTimeString()}`,
+    notes: run.notes.trim() || undefined,
+    samples: run.samples,
+    motors: [...run.selected].sort((a, b) => a - b),
+  }));
   const overlayMotorTelemetry = overlaySeries.some((s) => s.motors.length > 0);
+  const allRunsSelected =
+    runs.length > 0 && selectedRuns.length === runs.length;
   const voltageMeter =
     identity?.voltageSource === 1 ? device?.meterSettings?.voltage : undefined;
   const currentMeter =
@@ -851,15 +857,37 @@ export default function App() {
       </aside>
       <main>
         <header className="topbar">
-          <h1>
-            {tab === "bench"
-              ? "Test bench"
-              : tab === "history"
-                ? "Run history"
-                : tab === "calibration"
-                  ? "Calibration"
-                  : "Betaflight CLI"}
-          </h1>
+          <div className="topbar-title">
+            <h1>
+              {tab === "bench"
+                ? "Test bench"
+                : tab === "history"
+                  ? "Run history"
+                  : tab === "calibration"
+                    ? "Calibration"
+                    : "Betaflight CLI"}
+            </h1>
+            {tab === "history" && (
+              <label
+                className="topbar-select"
+                title="Select every saved run for comparison and bulk download"
+              >
+                <input
+                  ref={selectAllRuns}
+                  type="checkbox"
+                  aria-label="Select all saved runs"
+                  disabled={!runs.length}
+                  checked={allRunsSelected}
+                  onChange={(event) =>
+                    setOverlays(
+                      event.target.checked ? runs.map((run) => run.id) : [],
+                    )
+                  }
+                />
+                <span>Select all</span>
+              </label>
+            )}
+          </div>
           <div className="actions">
             <span className="pill">
               {device
@@ -1312,12 +1340,41 @@ export default function App() {
             <section className="panel history-panel">
               <div className="section-heading">
                 <h2>Saved runs</h2>
-                <button
-                  disabled={running || busy}
-                  onClick={() => input.current?.click()}
-                >
-                  <ArrowUpFromLine size={14} /> Import JSON
-                </button>
+                <div className="actions">
+                  <button
+                    disabled={!selectedRuns.length}
+                    onClick={() =>
+                      selectedRuns.forEach((run) =>
+                        download(
+                          exportFilename(run, "csv"),
+                          csv(run),
+                          "text/csv",
+                        ),
+                      )
+                    }
+                  >
+                    <ArrowDownToLine size={14} /> Download selected CSV
+                  </button>
+                  <button
+                    disabled={!selectedRuns.length}
+                    onClick={() =>
+                      selectedRuns.forEach((run) =>
+                        download(
+                          exportFilename(run, "json"),
+                          JSON.stringify(run),
+                        ),
+                      )
+                    }
+                  >
+                    <ArrowDownToLine size={14} /> Download selected JSON
+                  </button>
+                  <button
+                    disabled={running || busy}
+                    onClick={() => input.current?.click()}
+                  >
+                    <ArrowUpFromLine size={14} /> Import JSON
+                  </button>
+                </div>
               </div>
               {!runs.length ? (
                 <p>No saved runs.</p>
@@ -1425,14 +1482,21 @@ export default function App() {
                           <div className="actions">
                             <button
                               onClick={() =>
-                                download(`${r.id}.csv`, csv(r), "text/csv")
+                                download(
+                                  exportFilename(r, "csv"),
+                                  csv(r),
+                                  "text/csv",
+                                )
                               }
                             >
                               CSV
                             </button>
                             <button
                               onClick={() =>
-                                download(`${r.id}.json`, JSON.stringify(r))
+                                download(
+                                  exportFilename(r, "json"),
+                                  JSON.stringify(r),
+                                )
                               }
                             >
                               JSON

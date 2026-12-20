@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { describe, it, expect } from "vitest";
-import { store, csv, validateRun } from "../src/storage";
+import { store, csv, exportFilename, validateRun } from "../src/storage";
 import { presets } from "../src/profiles";
 import { Simulator } from "../src/device";
 import type { Run } from "../src/types";
@@ -44,6 +44,18 @@ describe("local results", () => {
     expect(text.split("\r\n")[1]).toContain(',,"1.25",');
     expect(text.split("\r\n")[1]).toContain('"2100;0","42;40"');
     expect(text).not.toContain("undefined");
+  });
+  it("names downloads from sanitized notes with safe fallbacks", () => {
+    const r = run();
+    expect(exportFilename(r, "csv")).toBe("motor notes.csv");
+    r.notes = '  Race / 3S: "test"  ';
+    expect(exportFilename(r, "json")).toBe("Race 3S test.json");
+    r.notes = "CON";
+    expect(exportFilename(r, "csv")).toBe("CON_.csv");
+    r.notes = "   ";
+    expect(exportFilename(r, "csv")).toBe("0 → 100 → 0 sweep.csv");
+    r.profile.name = "";
+    expect(exportFilename(r, "json")).toBe(`${r.id}.json`);
   });
   it("imports complete JSON snapshots and rejects malformed readings", () => {
     const r = run();

@@ -236,6 +236,25 @@ main {
   border-bottom: 1px solid var(--border);
   background: var(--surface);
 }
+.topbar-title {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+.topbar-select {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.topbar-select input:disabled {
+  cursor: not-allowed;
+}
 .content {
   padding: 20px 24px;
   max-width: 1600px;
