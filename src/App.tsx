@@ -1,4 +1,5 @@
 import {
+  chartPattern,
   MeasurementsChart,
   MetricSelector,
   type Metric,
@@ -64,6 +65,32 @@ const LIVE_LIMIT = 4000;
 const RUN_RENDER_INTERVAL_MS = 200;
 type CliLine = { kind: "in" | "out" | "error"; text: string };
 const CLI_LOG_LIMIT = 600;
+type PeakMeasurements = {
+  thrustG?: number;
+  current?: number;
+  power?: number;
+  efficiency?: number;
+};
+function measurementsAtMaxThrust(run: Run): PeakMeasurements {
+  let peak: Sample | undefined;
+  for (const sample of run.samples)
+    if (
+      sample.thrustG !== undefined &&
+      Number.isFinite(sample.thrustG) &&
+      (peak === undefined || sample.thrustG > peak.thrustG!)
+    )
+      peak = sample;
+  if (!peak) return {};
+  return {
+    thrustG: peak.thrustG,
+    current: peak.current,
+    power: peak.power,
+    efficiency:
+      peak.thrustG !== undefined && peak.power !== undefined && peak.power > 0
+        ? peak.thrustG / peak.power
+        : undefined,
+  };
+}
 // The CLI echoes what we type, so the raw session text is shown as-is, the way a
 // terminal does it.
 function cliLines(text: string): CliLine[] {
@@ -650,14 +677,20 @@ export default function App() {
         ? "Simulator"
         : "Run"
       : "Live";
-  const overlaySeries = runs
-    .filter((r) => overlays.includes(r.id))
-    .map((r) => ({
-      id: r.id,
-      name: `${r.profile.name} ${new Date(r.startedAt).toLocaleTimeString()}`,
-      samples: r.samples,
-      motors: [...r.selected].sort((a, b) => a - b),
-    }));
+  const overlaySeries = overlays.flatMap((id) => {
+    const run = runs.find((r) => r.id === id);
+    return run
+      ? [
+          {
+            id: run.id,
+            name: `${run.profile.name} ${new Date(run.startedAt).toLocaleTimeString()}`,
+            notes: run.notes.trim() || undefined,
+            samples: run.samples,
+            motors: [...run.selected].sort((a, b) => a - b),
+          },
+        ]
+      : [];
+  });
   const overlayMotorTelemetry = overlaySeries.some((s) => s.motors.length > 0);
   const voltageMeter =
     identity?.voltageSource === 1 ? device?.meterSettings?.voltage : undefined;
@@ -1219,6 +1252,11 @@ export default function App() {
                     {
                       id: "live",
                       name: chartName,
+                      notes:
+                        (held !== undefined || running
+                          ? activeRun?.notes
+                          : notes
+                        )?.trim() || undefined,
                       samples: chartSamples,
                       motors: activeMotors,
                     },
@@ -1280,71 +1318,139 @@ export default function App() {
               ) : (
                 <>
                   <div className="run-list">
-                    {runs.map((r) => (
-                      <article className="run-row" key={r.id}>
-                        <input
-                          aria-label={`Overlay ${r.profile.name} ${r.startedAt}`}
-                          type="checkbox"
-                          checked={overlays.includes(r.id)}
-                          onChange={(e) =>
-                            setOverlays(
-                              e.target.checked
-                                ? [...overlays, r.id]
-                                : overlays.filter((id) => id !== r.id),
-                            )
-                          }
-                        />
-                        <div>
-                          <strong>
-                            {r.profile.name}
-                            {r.identity.simulated && (
-                              <span className="pill">SIM</span>
-                            )}
-                          </strong>
-                          <p>
-                            {new Date(r.startedAt).toLocaleString()} · M
-                            {r.selected.map((n) => n + 1).join(", M")} ·{" "}
-                            {r.samples.length} samples
-                            {r.sampleRateHz ? ` · ${r.sampleRateHz} Hz` : ""}
-                          </p>
-                          <small>
-                            {r.notes || r.identity.name} · {r.reason}
-                          </small>
-                        </div>
-                        <span className={"state state-" + r.state}>
-                          {r.state}
-                        </span>
-                        <div className="actions">
-                          <button
-                            onClick={() =>
-                              download(`${r.id}.csv`, csv(r), "text/csv")
+                    {runs.map((r) => {
+                      const overlayIndex = overlays.indexOf(r.id);
+                      const overlaySelected = overlayIndex >= 0;
+                      const pattern = chartPattern(overlayIndex);
+                      const peak = measurementsAtMaxThrust(r);
+                      const peakThrust =
+                        peak.thrustG === undefined
+                          ? undefined
+                          : peak.thrustG * loadUnits[loadUnit].factor;
+                      return (
+                        <article
+                          className={`run-row${
+                            overlaySelected
+                              ? ` overlay-selected overlay-${pattern.label}`
+                              : ""
+                          }`}
+                          key={r.id}
+                        >
+                          <input
+                            aria-label={`Overlay ${r.profile.name} ${r.startedAt}`}
+                            type="checkbox"
+                            checked={overlaySelected}
+                            onChange={(e) =>
+                              setOverlays((current) =>
+                                e.target.checked
+                                  ? current.includes(r.id)
+                                    ? current
+                                    : [...current, r.id]
+                                  : current.filter((id) => id !== r.id),
+                              )
                             }
-                          >
-                            CSV
-                          </button>
-                          <button
-                            onClick={() =>
-                              download(`${r.id}.json`, JSON.stringify(r))
-                            }
-                          >
-                            JSON
-                          </button>
-                          <button
-                            className="icon"
-                            aria-label={`Delete run ${r.id}`}
-                            disabled={running}
-                            onClick={() =>
-                              void action(async () => {
-                                await store.deleteRun(r.id);
-                                await refresh();
-                              })
-                            }
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </article>
-                    ))}
+                          />
+                          <div>
+                            <strong>
+                              {overlaySelected && (
+                                <span
+                                  className={`overlay-order order-${pattern.label}`}
+                                  title={`Selected ${overlayIndex + 1} for comparison (${pattern.label} line)`}
+                                >
+                                  #{overlayIndex + 1} {pattern.label}
+                                </span>
+                              )}
+                              {r.profile.name}
+                              {r.identity.simulated && (
+                                <span className="pill">SIM</span>
+                              )}
+                            </strong>
+                            <p>
+                              {new Date(r.startedAt).toLocaleString()} · M
+                              {r.selected.map((n) => n + 1).join(", M")} ·{" "}
+                              {r.samples.length} samples
+                              {r.sampleRateHz ? ` · ${r.sampleRateHz} Hz` : ""}
+                            </p>
+                            <small>
+                              {r.notes || r.identity.name} · {r.reason}
+                            </small>
+                            <dl
+                              className="run-summary"
+                              aria-label="Measurements at maximum thrust"
+                              title="Current, power and efficiency sampled at peak measured thrust"
+                            >
+                              <div>
+                                <dt>Max thrust</dt>
+                                <dd>
+                                  {peakThrust === undefined
+                                    ? "—"
+                                    : `${fmt(peakThrust)} ${loadUnit}`}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt>Current @ max</dt>
+                                <dd>
+                                  {peak.current === undefined
+                                    ? "—"
+                                    : `${fmt(peak.current)} A`}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt>Power @ max</dt>
+                                <dd>
+                                  {peak.power === undefined
+                                    ? "—"
+                                    : `${fmt(peak.power)} W`}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt>Efficiency @ max</dt>
+                                <dd>
+                                  {peak.efficiency === undefined
+                                    ? "—"
+                                    : `${fmt(peak.efficiency)} g/W`}
+                                </dd>
+                              </div>
+                            </dl>
+                          </div>
+                          <span className={"state state-" + r.state}>
+                            {r.state}
+                          </span>
+                          <div className="actions">
+                            <button
+                              onClick={() =>
+                                download(`${r.id}.csv`, csv(r), "text/csv")
+                              }
+                            >
+                              CSV
+                            </button>
+                            <button
+                              onClick={() =>
+                                download(`${r.id}.json`, JSON.stringify(r))
+                              }
+                            >
+                              JSON
+                            </button>
+                            <button
+                              className="icon"
+                              aria-label={`Delete run ${r.id}`}
+                              disabled={running}
+                              onClick={() =>
+                                void action(async () => {
+                                  await store.deleteRun(r.id);
+                                  setOverlays((current) =>
+                                    current.filter((id) => id !== r.id),
+                                  );
+                                  await refresh();
+                                })
+                              }
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    })}
                   </div>
                   {overlaySeries.length > 0 && (
                     <>

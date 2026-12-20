@@ -23,6 +23,12 @@ export type Metric = keyof typeof metrics;
 export const metricOrder = Object.keys(metrics) as Metric[];
 export const isMotorMetric = (key: Metric) =>
   key === "escTemp" || key === "rpm";
+export function chartPattern(index: number) {
+  const kind = ((index % 3) + 3) % 3;
+  if (kind === 1) return { label: "dashed", dash: "7 4" } as const;
+  if (kind === 2) return { label: "dotted", dash: "2 3" } as const;
+  return { label: "solid", dash: undefined } as const;
+}
 export function MetricSelector({
   selected,
   onChange,
@@ -61,12 +67,235 @@ export function MetricSelector({
     </div>
   );
 }
-type ChartSeries = {
+export type ChartSeries = {
   id: string;
   name: string;
+  notes?: string;
   samples: Sample[];
   motors?: number[];
 };
+const seriesLabel = (series: ChartSeries) =>
+  series.notes?.trim() || series.name;
+const metricUnit = (key: Metric, unit: LoadUnit) =>
+  key === "thrustG" ? unit : metrics[key].unit;
+function measurementValue(
+  sample: Sample | undefined,
+  key: Metric,
+  motor: number | undefined,
+  unit: LoadUnit,
+) {
+  if (!sample) return undefined;
+  let value: number | undefined;
+  if (key === "throttle") value = sample.throttle;
+  else if (key === "voltage") value = sample.voltage;
+  else if (key === "current") value = sample.current;
+  else if (key === "power") value = sample.power;
+  else if (key === "thrustG")
+    value =
+      sample.thrustG === undefined
+        ? undefined
+        : sample.thrustG * loadUnits[unit].factor;
+  else if (key === "efficiency")
+    value =
+      sample.thrustG !== undefined &&
+      sample.power !== undefined &&
+      sample.power > 0
+        ? sample.thrustG / sample.power
+        : undefined;
+  else if (key === "rpm") value = sample.rpm?.[motor ?? -1];
+  else value = sample.escTemperature?.[motor ?? -1];
+  return value !== undefined && Number.isFinite(value) ? value : undefined;
+}
+function interpolatedValue(
+  samples: Sample[],
+  timeMs: number,
+  key: Metric,
+  motor: number | undefined,
+  unit: LoadUnit,
+) {
+  if (!samples.length) return undefined;
+  if (timeMs <= samples[0].t)
+    return measurementValue(samples[0], key, motor, unit);
+  if (timeMs >= samples.at(-1)!.t)
+    return measurementValue(samples.at(-1), key, motor, unit);
+  let low = 0;
+  let high = samples.length - 1;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (samples[middle].t < timeMs) low = middle + 1;
+    else high = middle;
+  }
+  const after = samples[low];
+  const before = samples[low - 1];
+  const start = measurementValue(before, key, motor, unit);
+  const end = measurementValue(after, key, motor, unit);
+  if (start === undefined || end === undefined) return undefined;
+  const span = after.t - before.t;
+  if (span <= 0) return end;
+  const ratio = Math.max(0, Math.min(1, (timeMs - before.t) / span));
+  return start + (end - start) * ratio;
+}
+function formatMeasurement(value: number | undefined, key: Metric) {
+  if (value === undefined) return "—";
+  const digits =
+    key === "throttle" ? 1 : key === "rpm" || key === "escTemp" ? 0 : 2;
+  return value.toLocaleString(undefined, {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+}
+function percentDifference(
+  value: number | undefined,
+  baseline: number | undefined,
+) {
+  if (
+    value === undefined ||
+    baseline === undefined ||
+    baseline === 0 ||
+    !Number.isFinite(value / baseline)
+  )
+    return undefined;
+  return ((value - baseline) / Math.abs(baseline)) * 100;
+}
+type TooltipProps = {
+  active?: boolean;
+  label?: string | number;
+  payload?: ReadonlyArray<{ payload?: { seconds?: number } }>;
+  series: ChartSeries[];
+  activeMetrics: Metric[];
+  unit: LoadUnit;
+};
+function ChartTooltip({
+  active,
+  label,
+  payload,
+  series,
+  activeMetrics,
+  unit,
+}: TooltipProps) {
+  const seconds = Number(label ?? payload?.[0]?.payload?.seconds);
+  if (!active || !Number.isFinite(seconds)) return null;
+  const timeMs = seconds * 1000;
+  const motors = Array.from(
+    new Set(series.flatMap((s) => s.motors ?? [])),
+  ).sort((a, b) => a - b);
+  const numberedMotors = motors.length > 1;
+  const motorMetrics = activeMetrics.filter(isMotorMetric);
+  const baseRows: Array<{ metric: Metric; motor?: number }> = [
+    ...activeMetrics
+      .filter((metric) => !isMotorMetric(metric))
+      .map((metric) => ({ metric, motor: undefined })),
+    ...motors.flatMap((motor) =>
+      motorMetrics.map((metric) => ({ metric, motor })),
+    ),
+  ];
+  const rows = baseRows
+    .map((row) => ({
+      ...row,
+      values: series.map((s) =>
+        interpolatedValue(s.samples, timeMs, row.metric, row.motor, unit),
+      ),
+    }))
+    .filter((row) => row.values.some((value) => value !== undefined));
+  if (!rows.length) return null;
+  return (
+    <div className="chart-tooltip">
+      <div className="tooltip-time">{seconds.toFixed(2)} s</div>
+      <div className="tooltip-legend">
+        {series.map((s, index) => {
+          const pattern = chartPattern(index);
+          return (
+            <div className="tooltip-legend-row" key={s.id}>
+              <svg
+                className="tooltip-line-key"
+                width="26"
+                height="8"
+                viewBox="0 0 26 8"
+                aria-hidden="true"
+              >
+                <line
+                  x1="0"
+                  y1="4"
+                  x2="26"
+                  y2="4"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeDasharray={pattern.dash}
+                />
+              </svg>
+              {series.length > 1 && (
+                <span className="tooltip-order">#{index + 1}</span>
+              )}
+              <span className="tooltip-note">{seriesLabel(s)}</span>
+            </div>
+          );
+        })}
+      </div>
+      <table className="tooltip-table">
+        <thead>
+          <tr>
+            <th>Measurement</th>
+            {series.map((s, index) => (
+              <th key={s.id}>
+                {series.length === 1
+                  ? "Value"
+                  : index === 0
+                    ? "#1 base"
+                    : `#${index + 1} Δ`}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ metric, motor, values }) => {
+            const motorLabel =
+              motor === undefined ? "" : numberedMotors ? ` ${motor + 1}` : "";
+            const baseline = values[0];
+            return (
+              <tr key={`${metric}-${motor ?? ""}`}>
+                <th>
+                  {metrics[metric].label}
+                  {motorLabel} ({metricUnit(metric, unit)})
+                </th>
+                {values.map((value, index) => {
+                  const delta =
+                    index === 0
+                      ? undefined
+                      : percentDifference(value, baseline);
+                  const neutral = delta !== undefined && Math.abs(delta) < 0.05;
+                  return (
+                    <td key={series[index].id}>
+                      <strong>{formatMeasurement(value, metric)}</strong>
+                      {index > 0 && (
+                        <small
+                          className={
+                            delta === undefined || neutral
+                              ? ""
+                              : delta > 0
+                                ? "delta-up"
+                                : delta < 0
+                                  ? "delta-down"
+                                  : ""
+                          }
+                        >
+                          {delta === undefined
+                            ? "—"
+                            : neutral
+                              ? "0.0%"
+                              : `${delta > 0 ? "+" : ""}${delta.toFixed(1)}%`}
+                        </small>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 export function MeasurementsChart({
   series,
   selected,
@@ -91,8 +320,6 @@ export function MeasurementsChart({
     } else result.push({ kind: "metric", key });
     return result;
   }, []);
-  const metricUnit = (key: Metric) =>
-    key === "thrustG" ? unit : metrics[key].unit;
   return (
     <div className="chart">
       {series.some((s) => s.samples.length) ? (
@@ -120,7 +347,7 @@ export function MeasurementsChart({
                 tickCount={5}
                 domain={key === "throttle" ? [0, 100] : ["auto", "auto"]}
                 label={{
-                  value: key === "thrustG" ? unit : metrics[key].unit,
+                  value: metricUnit(key, unit),
                   position: "insideTop",
                   fill: metrics[key].color,
                 }}
@@ -132,16 +359,16 @@ export function MeasurementsChart({
               />
             ))}
             <Tooltip
-              contentStyle={{
-                background: "var(--surface)",
-                border: "1px solid var(--border)",
-                color: "var(--text)",
-              }}
-              labelFormatter={(v) => `${Number(v).toFixed(2)} s`}
-              formatter={(v, name) => [
-                typeof v === "number" ? v.toFixed(2) : v,
-                name,
-              ]}
+              content={
+                <ChartTooltip
+                  series={series}
+                  activeMetrics={active}
+                  unit={unit}
+                />
+              }
+              cursor={{ stroke: "var(--muted)", strokeDasharray: "3 3" }}
+              wrapperStyle={{ zIndex: 5, pointerEvents: "none" }}
+              isAnimationActive={false}
             />
             {series.flatMap((s, index) => {
               const points = s.samples
@@ -163,15 +390,14 @@ export function MeasurementsChart({
                       ? q.thrustG / q.power
                       : undefined,
                 }));
-              return units.flatMap((unit) => {
-                const strokeDasharray =
-                  index % 3 === 1 ? "7 4" : index % 3 === 2 ? "2 3" : undefined;
-                if (unit.kind === "metric") {
-                  const key = unit.key;
+              const strokeDasharray = chartPattern(index).dash;
+              return units.flatMap((axis) => {
+                if (axis.kind === "metric") {
+                  const key = axis.key;
                   return [
                     <Line
                       key={`${s.id}-${key}`}
-                      name={`${s.name} · ${metrics[key].label} (${metricUnit(key)})`}
+                      name={`${seriesLabel(s)} · ${metrics[key].label} (${metricUnit(key, unit)})`}
                       data={points}
                       dataKey={key}
                       yAxisId={key}
@@ -192,7 +418,7 @@ export function MeasurementsChart({
                     return (
                       <Line
                         key={`${s.id}-${key}-${motor}`}
-                        name={`${s.name} · ${label} (${metricUnit(key)})`}
+                        name={`${seriesLabel(s)} · ${label} (${metricUnit(key, unit)})`}
                         data={points.map((q) => ({
                           ...q,
                           value:

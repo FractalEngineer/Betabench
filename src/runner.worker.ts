@@ -5,6 +5,10 @@ self.onmessage = (event: MessageEvent<{ profile: Profile }>) => {
   clearInterval(timer);
   const profile = event.data.profile;
   const started = performance.now();
+  postMessage({
+    type: "started",
+    time: performance.timeOrigin + started,
+  });
   let last = started;
   timer = setInterval(() => {
     const now = performance.now();

@@ -219,3 +219,89 @@ test("ESC telemetry follows the selected motors with numbered readings", async (
     0,
   );
 });
+
+test("history comparison notes pick order, hover deltas and peak snapshots", async ({
+  page,
+}) => {
+  await page.goto("");
+  await page.getByRole("button", { name: "Try simulator" }).click();
+  await page
+    .getByRole("combobox", { name: "Throttle profile", exact: true })
+    .click();
+  await page
+    .getByRole("option", { name: "0 → 100 → 0 sweep", exact: true })
+    .click();
+  await page.getByLabel("Point 2 time").fill("0.5");
+  await page.getByLabel("Point 3 time").fill("1");
+  async function runWithNotes(notes: string) {
+    await page.getByLabel("Notes").fill(notes);
+    await page.getByLabel("Bench is secured and ready.").check();
+    await page.getByRole("button", { name: /Run profile/ }).click();
+    await expect(
+      page.getByText("Profile complete", { exact: true }),
+    ).toBeVisible({ timeout: 15000 });
+  }
+  await runWithNotes("Baseline prop");
+  await runWithNotes("Race prop");
+  await runWithNotes("Heavy prop");
+  await page.getByRole("button", { name: "Run history" }).click();
+  const rows = page.locator(".run-row");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0)).toContainText("Heavy prop");
+  await expect(rows.nth(1)).toContainText("Race prop");
+  await expect(rows.nth(2)).toContainText("Baseline prop");
+  for (let index = 0; index < 3; index++) {
+    const summary = rows.nth(index).locator(".run-summary");
+    await expect(summary).toContainText("Max thrust");
+    await expect(summary).toContainText("Current @ max");
+    await expect(summary).toContainText("Power @ max");
+    await expect(summary).toContainText("Efficiency @ max");
+    await expect(summary.locator("dd").nth(0)).toContainText(" g");
+    await expect(summary.locator("dd").nth(1)).toContainText(" A");
+    await expect(summary.locator("dd").nth(2)).toContainText(" W");
+    await expect(summary.locator("dd").nth(3)).toContainText(" g/W");
+  }
+  const checks = page.getByRole("checkbox", { name: /Overlay/ });
+  await checks.nth(0).check();
+  await checks.nth(1).check();
+  await checks.nth(2).check();
+  await expect(rows.nth(0).locator(".overlay-order")).toHaveText("#1 solid");
+  await expect(rows.nth(1).locator(".overlay-order")).toHaveText("#2 dashed");
+  await expect(rows.nth(2).locator(".overlay-order")).toHaveText("#3 dotted");
+  await expect(rows.nth(0)).toHaveCSS("outline-style", "solid");
+  await expect(rows.nth(1)).toHaveCSS("outline-style", "dashed");
+  await expect(rows.nth(2)).toHaveCSS("outline-style", "dotted");
+  await expect(
+    page.locator(
+      '.history-panel .chart .recharts-line-curve[stroke-dasharray="7 4"]',
+    ),
+  ).not.toHaveCount(0);
+  await expect(
+    page.locator(
+      '.history-panel .chart .recharts-line-curve[stroke-dasharray="2 3"]',
+    ),
+  ).not.toHaveCount(0);
+
+  const chart = page.locator(".history-panel .chart .recharts-wrapper");
+  await chart.scrollIntoViewIfNeeded();
+  const box = await chart.boundingBox();
+  expect(box).not.toBeNull();
+  await chart.hover({
+    position: { x: box!.width * 0.55, y: box!.height * 0.5 },
+  });
+  const tooltip = page.locator(".chart-tooltip");
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip.locator(".tooltip-note")).toHaveText([
+    "Heavy prop",
+    "Race prop",
+    "Baseline prop",
+  ]);
+  await expect(tooltip).toContainText("#1 base");
+  await expect(tooltip).toContainText("#2 Δ");
+  await expect(tooltip).toContainText("#3 Δ");
+  await expect(tooltip).toContainText("Throttle (%)");
+  await expect(tooltip).toContainText("ESC temp (°C)");
+  await expect(
+    tooltip.locator(".tooltip-table tbody small").first(),
+  ).toHaveText(/^(?:[+-]?\d+\.\d%|—)$/);
+});

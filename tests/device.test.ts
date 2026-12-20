@@ -168,18 +168,10 @@ describe("stock capability discovery", () => {
     motorConfig[6] = 4;
     motorConfig[7] = 14;
     motorConfig[8] = 1;
-    const motorTelemetry = packed(1 + 4 * 13, (v) => {
-      v.setUint8(0, 4);
-      for (let i = 0; i < 4; i++) {
-        v.setUint32(1 + i * 13, 1000 * (i + 1), true);
-        v.setUint8(7 + i * 13, 40 + i);
-      }
-    });
     const { d, request } = controller({
       [MSP.MOTOR_CONFIG]: motorConfig,
       [MSP.BATTERY]: new Uint8Array(11),
       [MSP.STATUS]: new Uint8Array(10),
-      [MSP.MOTOR_TELEMETRY]: motorTelemetry,
     });
     await d.discover();
     expect(d.identity).toMatchObject({
@@ -193,10 +185,35 @@ describe("stock capability discovery", () => {
     expect([...(edt![1] ?? [])]).toEqual([1, 0xff, 1, 13]);
     expect(edt![2]).toBe(2);
     expect(edt![3]).toBe(500);
-    let sample;
-    for (let i = 0; i < 5; i++) sample = await d.sample();
-    expect(sample!.rpm).toEqual([1000, 2000, 3000, 4000]);
-    expect(sample!.escTemperature).toEqual([40, 41, 42, 43]);
+    request.mockClear();
+    let telemetryReads = 0;
+    request.mockImplementation(async (command: number) => {
+      if (command === MSP.MOTOR_TELEMETRY) {
+        telemetryReads++;
+        return packed(1 + 4 * 13, (v) => {
+          v.setUint8(0, 4);
+          for (let i = 0; i < 4; i++) {
+            v.setUint32(1 + i * 13, telemetryReads * 1000 * (i + 1), true);
+            v.setUint8(7 + i * 13, 40 + i + telemetryReads);
+          }
+        });
+      }
+      if (command === MSP.BATTERY) return new Uint8Array(11);
+      if (command === MSP.STATUS) return new Uint8Array(10);
+      return new Uint8Array();
+    });
+    const samples = [];
+    for (let i = 0; i < 5; i++) samples.push(await d.sample());
+    expect(samples.map((sample) => sample.rpm![0])).toEqual([
+      1000, 2000, 3000, 4000, 5000,
+    ]);
+    expect(samples.at(-1)!.escTemperature![0]).toBe(45);
+    expect(
+      request.mock.calls.filter(([c]) => c === MSP.MOTOR_TELEMETRY),
+    ).toHaveLength(5);
+    expect(request.mock.calls.filter(([c]) => c === MSP.STATUS)).toHaveLength(
+      1,
+    );
   });
   it("rejects armed, reversible and non-DShot controllers", async () => {
     for (const changes of [

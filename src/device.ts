@@ -392,8 +392,10 @@ export class FlightController implements BenchDevice {
       const state = await this.link.request(MSP.STATUS);
       if (view(state, 10).getUint32(6, true) & 1)
         throw Error("FC armed during motor test");
-      await this.optionalMotorTelemetry();
     }
+    // RPM and ESC temperature should track the logger cadence rather than
+    // repeating the last five-sample-old value.
+    await this.optionalMotorTelemetry();
     const { voltage, current } = decodeBatteryState(
       data,
       this.identity.voltageSource,

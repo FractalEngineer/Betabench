@@ -6,7 +6,9 @@ export class RunController {
   private halted = false;
   private started = 0;
   private lastTelemetry = 0;
+  private nextSampleAt = 0;
   private guard?: ReturnType<typeof setInterval>;
+  private startGuard?: ReturnType<typeof setTimeout>;
   private saveChain = Promise.resolve();
   private stopping?: Promise<void>;
   private lastSave = 0;
@@ -89,16 +91,31 @@ export class RunController {
         await this.device.stop();
         return;
       }
-      this.started = performance.now();
-      this.lastTelemetry = this.started;
-      this.lastSave = this.started;
-      this.run.startedAt = new Date().toISOString();
       this.worker = new Worker(new URL("./runner.worker.ts", import.meta.url), {
         type: "module",
       });
       this.worker.onmessage = (event) => {
         if (this.halted) return;
         const m = event.data;
+        if (m.type === "started") {
+          this.started = m.time - performance.timeOrigin;
+          const now = performance.now();
+          this.lastTelemetry = now;
+          this.lastSave = now;
+          this.run.startedAt = new Date().toISOString();
+          clearTimeout(this.startGuard);
+          this.guard = setInterval(() => {
+            if (performance.now() - this.lastTelemetry > 500)
+              void this.stop("Telemetry stale for more than 500 ms");
+          }, 50);
+          const period = 1000 / this.sampleRateHz;
+          this.nextSampleAt = this.started + period;
+          while (this.nextSampleAt <= now) this.nextSampleAt += period;
+          setTimeout(() => {
+            if (!this.halted) void this.poll();
+          }, this.nextSampleAt - now);
+          return;
+        }
         if (m.type === "complete") {
           void this.stop("Profile complete", true);
           return;
@@ -126,18 +143,25 @@ export class RunController {
       };
       this.worker.onerror = () => void this.stop("Throttle worker failed");
       this.worker.postMessage({ profile: this.run.profile });
-      this.guard = setInterval(() => {
-        if (performance.now() - this.lastTelemetry > 500)
-          void this.stop("Telemetry stale for more than 500 ms");
-      }, 50);
-      void this.poll();
+      this.startGuard = setTimeout(
+        () => void this.stop("Throttle worker did not start"),
+        2000,
+      );
     } catch (e) {
       await this.stop(String(e));
     }
   }
   private async poll() {
+    const period = 1000 / this.sampleRateHz;
     while (!this.halted) {
+      const wait = this.nextSampleAt - performance.now();
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      if (this.halted) return;
       const t = performance.now();
+      const sampleTime = Math.max(0, t - this.started);
+      const sampleThrottle = this.throttle;
+      const requestedOutputs = [...this.outputs];
+      const outputs = [...this.transmitted];
       try {
         const measurement = await this.device.sample();
         if (this.halted) return;
@@ -149,10 +173,10 @@ export class RunController {
         this.lastTelemetry = now;
         const sample: Sample = {
           ...measurement,
-          t: now - this.started,
-          throttle: this.throttle,
-          requestedOutputs: [...this.outputs],
-          outputs: [...this.transmitted],
+          t: sampleTime,
+          throttle: sampleThrottle,
+          requestedOutputs,
+          outputs,
           fcOutputs: measurement.outputs.length
             ? measurement.outputs
             : undefined,
@@ -168,10 +192,9 @@ export class RunController {
         if (!this.halted) await this.stop(String(e));
         return;
       }
-      const period = 1000 / this.sampleRateHz;
-      await new Promise((r) =>
-        setTimeout(r, Math.max(0, period - (performance.now() - t))),
-      );
+      this.nextSampleAt += period;
+      const after = performance.now();
+      while (this.nextSampleAt <= after) this.nextSampleAt += period;
     }
   }
   private persist() {
@@ -189,6 +212,7 @@ export class RunController {
     this.halted = true;
     this.worker?.terminate();
     clearInterval(this.guard);
+    clearTimeout(this.startGuard);
     this.update(this.run, "Stopping outputs…");
     this.stopping = (async () => {
       let stopError = "";
