@@ -844,16 +844,32 @@ export default function App() {
             </button>
           ))}
         </nav>
-        <a
-          className="source-link"
-          href="https://github.com/FractalEngineer/Betabench"
-          target="_blank"
-          rel="noreferrer"
-          aria-label="View BetaBench source on GitHub"
-          title="View source on GitHub"
-        >
-          <Github size={19} aria-hidden="true" />
-        </a>
+        <footer className="sidebar-footer">
+          <a
+            className="companion-link"
+            href="https://fractalengineer.github.io/CrowdBench/"
+            target="_blank"
+            rel="noreferrer"
+            aria-label="View and Publish on CrowdBench (opens in a new tab)"
+            title="View and Publish on CrowdBench (opens in a new tab)"
+          >
+            <span>View and Publish on</span>
+            <img
+              src={`${import.meta.env.BASE_URL}brand/crowdbench-${sidebarCollapsed ? "icon" : theme === "light" ? "wordmark-light" : "wordmark"}.svg`}
+              alt="CrowdBench"
+            />
+          </a>
+          <a
+            className="source-link"
+            href="https://github.com/FractalEngineer/Betabench"
+            target="_blank"
+            rel="noreferrer"
+            aria-label="View BetaBench source on GitHub"
+            title="View source on GitHub"
+          >
+            <Github size={19} aria-hidden="true" />
+          </a>
+        </footer>
       </aside>
       <main>
         <header className="topbar">

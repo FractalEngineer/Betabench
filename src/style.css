@@ -217,10 +217,42 @@ nav .nav-active {
   margin-left: auto;
   color: var(--muted);
 }
+.sidebar-footer {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.companion-link {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 16px 4px 8px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+.companion-link img {
+  width: 128px;
+  max-width: 100%;
+  height: auto;
+}
+.companion-link:hover,
+.companion-link:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.sidebar.collapsed .companion-link span {
+  display: none;
+}
+.sidebar.collapsed .companion-link img {
+  width: 34px;
+}
 .source-link {
   color: var(--muted);
   padding: 8px;
-  margin-top: auto;
   align-self: center;
 }
 main {
@@ -1278,6 +1310,14 @@ pre {
     padding: 8px 5px;
     font-size: 11px;
     gap: 4px;
+  }
+  .app-shell:has(.companion-link) {
+    position: relative;
+    padding-bottom: 88px;
+  }
+  .sidebar-footer {
+    position: absolute;
+    inset: auto 12px 12px;
   }
   .source-link {
     display: none;

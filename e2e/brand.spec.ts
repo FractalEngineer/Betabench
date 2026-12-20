@@ -20,6 +20,17 @@ test("serves the BB favicon and the wordmark from the app base path", async ({
   await expect(
     page.getByRole("link", { name: "View BetaBench source on GitHub" }),
   ).toBeVisible();
+  const companion = page.locator(".companion-link");
+  await expect(companion).toHaveAttribute(
+    "href",
+    "https://fractalengineer.github.io/CrowdBench/",
+  );
+  await expect(companion).toHaveAttribute("target", "_blank");
+  await expect(companion.locator("span")).toBeVisible();
+  await expect(companion.locator("img")).toHaveAttribute(
+    "src",
+    /crowdbench-wordmark\.svg$/,
+  );
   await page.getByRole("button", { name: "Collapse side menu" }).click();
   await expect(page.locator(".sidebar")).toHaveClass(/collapsed/);
   await expect(
@@ -28,6 +39,11 @@ test("serves the BB favicon and the wordmark from the app base path", async ({
   await expect(page.locator(".brand-wordmark")).toHaveAttribute(
     "src",
     /betabench-icon\.svg$/,
+  );
+  await expect(companion.locator("span")).toBeHidden();
+  await expect(companion.locator("img")).toHaveAttribute(
+    "src",
+    /crowdbench-icon\.svg$/,
   );
   await page.getByRole("button", { name: "Expand side menu" }).click();
   await expect(page.locator(".sidebar")).not.toHaveClass(/collapsed/);
