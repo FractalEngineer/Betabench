@@ -72,7 +72,7 @@ export type Sample = {
   commandTimeMs?: number;
 };
 export type Run = {
-  timing?: "profile-monotonic-v1";
+  timing?: "profile-monotonic-v1" | "profile-synchronous-v1";
   version: 1;
   id: string;
   startedAt: string;

@@ -46,7 +46,12 @@ describe("run lifecycle", () => {
         .sampleRateHz,
     ).toBe(50);
   });
-  async function playback(rate: number, latency = 0, setup = 0) {
+  async function playback(
+    rate: number,
+    latency = 0,
+    setup = 0,
+    profile = presets[0],
+  ) {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     vi.spyOn(store, "saveRun").mockResolvedValue();
     vi.spyOn(store, "appendRun").mockResolvedValue();
@@ -60,7 +65,7 @@ describe("run lifecycle", () => {
       return sample();
     });
     const motors = vi.spyOn(d, "motors");
-    const r = new RunController(d, presets[0], [0], "", () => {}, rate);
+    const r = new RunController(d, profile, [0], "", () => {}, rate);
     const starting = r.start();
     await vi.advanceTimersByTimeAsync(3001 + setup);
     await starting;
@@ -77,9 +82,9 @@ describe("run lifecycle", () => {
     "keeps one playback origin at %i Hz with %i ms reads and %i ms preflight",
     async (rate, latency, setup) => {
       const { r, motors } = await playback(rate, latency, setup);
-      await vi.advanceTimersByTimeAsync(28000);
+      await vi.advanceTimersByTimeAsync(28500);
       expect(r.run.state).toBe("complete");
-      expect(r.run.timing).toBe("profile-monotonic-v1");
+      expect(r.run.timing).toBe("profile-synchronous-v1");
       expect(motors).toHaveBeenCalledTimes(1400);
       const samples = r.run.samples;
       expect(samples[0]).toMatchObject({
@@ -106,6 +111,74 @@ describe("run lifecycle", () => {
         expect(samples[950]).toMatchObject({ t: 19000, throttle: 50 });
     },
   );
+  it("logs and commands every profile point at its exact logical time", async () => {
+    const profile = {
+      ...presets[1],
+      id: "off-grid-steps",
+      name: "Off-grid steps",
+      points: [
+        { id: "p0", timeMs: 0, throttle: 20 },
+        { id: "p1", timeMs: 130, throttle: 20 },
+        { id: "p2", timeMs: 130, throttle: 60 },
+        { id: "p3", timeMs: 270, throttle: 60 },
+        { id: "p4", timeMs: 270, throttle: 30 },
+        { id: "p5", timeMs: 430, throttle: 30 },
+        { id: "p6", timeMs: 430, throttle: 100 },
+        { id: "p7", timeMs: 500, throttle: 0 },
+      ],
+    };
+    const { r, motors } = await playback(20, 0, 0, profile);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(r.run.state).toBe("complete");
+    // 25 regular 20 ms commands plus the three off-grid profile points.
+    expect(motors).toHaveBeenCalledTimes(28);
+    for (const timeMs of [0, 130, 270, 430]) {
+      const sample = r.run.samples.find((entry) => entry.t === timeMs);
+      const expected = evaluate(profile, timeMs);
+      expect(sample).toMatchObject({
+        t: timeMs,
+        commandTimeMs: timeMs,
+        throttle: expected.throttle,
+        requestedOutputs: [expected.output, 1000, 1000, 1000],
+        outputs: [expected.output, 1000, 1000, 1000],
+      });
+    }
+    for (const [i, sample] of r.run.samples.entries()) {
+      expect(sample.t).toBeGreaterThan(i ? r.run.samples[i - 1].t : -1);
+      expect(sample.commandTimeMs).toBeLessThanOrEqual(sample.t);
+      expect(sample.t - sample.commandTimeMs!).toBeLessThan(20);
+    }
+  });
+  it("keeps required profile samples when telemetry spans several slots", async () => {
+    const profile = {
+      ...presets[1],
+      id: "busy-boundaries",
+      name: "Busy boundaries",
+      points: [
+        { id: "q0", timeMs: 0, throttle: 0 },
+        { id: "q1", timeMs: 45, throttle: 10 },
+        { id: "q2", timeMs: 45, throttle: 50 },
+        { id: "q3", timeMs: 85, throttle: 50 },
+        { id: "q4", timeMs: 100, throttle: 0 },
+      ],
+    };
+    const { r } = await playback(50, 30, 0, profile);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(r.run.state).toBe("complete");
+    for (const timeMs of [0, 45, 85]) {
+      const sample = r.run.samples.find((entry) => entry.t === timeMs);
+      expect(sample).toMatchObject({
+        t: timeMs,
+        commandTimeMs: timeMs,
+        throttle: evaluate(profile, timeMs).throttle,
+      });
+      expect(sample!.latencyMs).toBeGreaterThanOrEqual(30);
+    }
+    for (const [i, sample] of r.run.samples.entries()) {
+      expect(sample.t).toBeGreaterThan(i ? r.run.samples[i - 1].t : -1);
+      expect(sample.commandTimeMs).toBeLessThanOrEqual(sample.t);
+    }
+  });
   it("aborts after a scheduling stall before sending another command", async () => {
     const { r, motors } = await playback(50);
     vi.spyOn(performance, "now").mockReturnValue(performance.now() + 300);
