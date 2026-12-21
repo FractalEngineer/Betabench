@@ -69,8 +69,10 @@ export type Sample = {
   fcOutputs?: number[];
   throttle: number;
   latencyMs?: number;
+  commandTimeMs?: number;
 };
 export type Run = {
+  timing?: "profile-monotonic-v1";
   version: 1;
   id: string;
   startedAt: string;

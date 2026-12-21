@@ -1,14 +1,15 @@
 import type { BenchDevice, Profile, Run, Sample } from "./types";
-import { validateProfile } from "./profiles";
+import { duration, evaluate, validateProfile } from "./profiles";
 import { store } from "./storage";
 export class RunController {
-  private worker?: Worker;
+  private timer?: ReturnType<typeof setTimeout>;
   private halted = false;
   private started = 0;
   private lastTelemetry = 0;
   private nextSampleAt = 0;
-  private guard?: ReturnType<typeof setInterval>;
-  private startGuard?: ReturnType<typeof setTimeout>;
+  private nextCommandAt = 0;
+  private commandTime = 0;
+  private sampling = false;
   private saveChain = Promise.resolve();
   private stopping?: Promise<void>;
   private lastSave = 0;
@@ -37,6 +38,7 @@ export class RunController {
     this.transmitted = [...this.outputs];
     this.run = {
       version: 1,
+      timing: "profile-monotonic-v1",
       id: crypto.randomUUID(),
       startedAt: new Date().toISOString(),
       state: "running",
@@ -71,17 +73,23 @@ export class RunController {
         await this.device.stop();
         return;
       }
-      this.run.samples.push({
-        ...initial,
-        t: 0,
-        throttle: 0,
-        requestedOutputs: [...this.outputs],
-        outputs: [...this.transmitted],
-        fcOutputs: initial.outputs.length ? initial.outputs : undefined,
-      });
-      this.update(this.run, "Running");
-      // Commit the first run frame before the motor-command worker exists so
-      // its heavier chart render cannot delay the 250 ms delivery watchdog.
+      this.update(
+        {
+          ...this.run,
+          samples: [
+            {
+              ...initial,
+              t: 0,
+              throttle: 0,
+              requestedOutputs: [...this.outputs],
+              outputs: [...this.transmitted],
+              fcOutputs: initial.outputs.length ? initial.outputs : undefined,
+            },
+          ],
+        },
+        "Running",
+      );
+      // Warm the chart with a preview only. Preflight is outside playback.
       await new Promise<void>((resolve) => {
         if (typeof requestAnimationFrame === "function") {
           requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
@@ -91,110 +99,110 @@ export class RunController {
         await this.device.stop();
         return;
       }
-      this.worker = new Worker(new URL("./runner.worker.ts", import.meta.url), {
-        type: "module",
-      });
-      this.worker.onmessage = (event) => {
-        if (this.halted) return;
-        const m = event.data;
-        if (m.type === "started") {
-          this.started = m.time - performance.timeOrigin;
-          const now = performance.now();
-          this.lastTelemetry = now;
-          this.lastSave = now;
-          this.run.startedAt = new Date().toISOString();
-          clearTimeout(this.startGuard);
-          this.guard = setInterval(() => {
-            if (performance.now() - this.lastTelemetry > 500)
-              void this.stop("Telemetry stale for more than 500 ms");
-          }, 50);
-          const period = 1000 / this.sampleRateHz;
-          this.nextSampleAt = this.started + period;
-          while (this.nextSampleAt <= now) this.nextSampleAt += period;
-          setTimeout(() => {
-            if (!this.halted) void this.poll();
-          }, this.nextSampleAt - now);
-          return;
-        }
-        if (m.type === "complete") {
-          void this.stop("Profile complete", true);
-          return;
-        }
-        if (m.type === "error") {
-          void this.stop(m.reason);
-          return;
-        }
-        if (performance.timeOrigin + performance.now() - m.time > 250) {
-          void this.stop("Motor command delivery delayed more than 250 ms");
-          return;
-        }
-        this.throttle = m.throttle;
-        this.outputs = Array.from(
-          { length: this.device.identity.motorCount },
-          (_, i) => (this.run.selected.includes(i) ? m.output : 1000),
-        );
-        const outputs = this.outputs;
-        void this.device
-          .motors(outputs)
-          .then((sent) => {
-            if (sent !== false && !this.halted) this.transmitted = outputs;
-          })
-          .catch((e) => this.stop(String(e)));
-      };
-      this.worker.onerror = () => void this.stop("Throttle worker failed");
-      this.worker.postMessage({ profile: this.run.profile });
-      this.startGuard = setTimeout(
-        () => void this.stop("Throttle worker did not start"),
-        2000,
-      );
+      this.run.startedAt = new Date().toISOString();
+      this.tick(true);
     } catch (e) {
       await this.stop(String(e));
     }
   }
-  private async poll() {
-    const period = 1000 / this.sampleRateHz;
-    while (!this.halted) {
-      const wait = this.nextSampleAt - performance.now();
-      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+
+  // One clock and one queue. Always dispatch a due command before sampling.
+  // Deadlines are relative to playback zero, never to the previous callback.
+  private tick = (first = false) => {
+    if (this.halted) return;
+    const now = performance.now();
+    if (first) this.started = this.lastTelemetry = this.lastSave = now;
+    const elapsed = now - this.started;
+    if (elapsed - this.commandTime > 250) {
+      void this.stop("Motor command delivery delayed more than 250 ms");
+      return;
+    }
+    if (now - this.lastTelemetry > 500) {
+      void this.stop("Telemetry stale for more than 500 ms");
+      return;
+    }
+    const end = duration(this.run.profile);
+    if (elapsed >= end) {
+      void this.stop("Profile complete", true);
+      return;
+    }
+    if (elapsed >= this.nextCommandAt) {
+      const { throttle, output } = evaluate(this.run.profile, elapsed);
+      this.commandTime = elapsed;
+      this.nextCommandAt = (Math.floor(elapsed / 20) + 1) * 20;
+      this.throttle = throttle;
+      const outputs = (this.outputs = Array.from(
+        { length: this.device.identity.motorCount },
+        (_, i) => (this.run.selected.includes(i) ? output : 1000),
+      ));
+      void this.device
+        .motors(outputs)
+        .then((sent) => {
+          if (sent !== false && !this.halted) this.transmitted = outputs;
+        })
+        .catch((e) => this.stop(String(e)));
+    }
+    if (!this.sampling && elapsed >= this.nextSampleAt) {
+      this.sampling = true;
+      void this.poll(now);
+    }
+    const due = Math.min(
+      end,
+      this.nextCommandAt,
+      this.sampling ? Infinity : this.nextSampleAt,
+    );
+    this.timer = setTimeout(
+      this.tick,
+      Math.ceil(due - (performance.now() - this.started)),
+    );
+  };
+
+  private async poll(t: number) {
+    const sampleTime = t - this.started;
+    const commandTimeMs = this.commandTime;
+    const sampleThrottle = this.throttle;
+    const requestedOutputs = [...this.outputs];
+    const outputs = [...this.transmitted];
+    try {
+      const measurement = await this.device.sample();
       if (this.halted) return;
-      const t = performance.now();
-      const sampleTime = Math.max(0, t - this.started);
-      const sampleThrottle = this.throttle;
-      const requestedOutputs = [...this.outputs];
-      const outputs = [...this.transmitted];
-      try {
-        const measurement = await this.device.sample();
-        if (this.halted) return;
-        const now = performance.now();
-        if (now - this.lastTelemetry > 500) {
-          await this.stop("Telemetry gap exceeded 500 ms");
-          return;
-        }
-        this.lastTelemetry = now;
-        const sample: Sample = {
-          ...measurement,
-          t: sampleTime,
-          throttle: sampleThrottle,
-          requestedOutputs,
-          outputs,
-          fcOutputs: measurement.outputs.length
-            ? measurement.outputs
-            : undefined,
-          latencyMs: now - t,
-        };
-        this.run.samples.push(sample);
-        this.update(this.run, "Running");
-        if (now - this.lastSave >= 250) {
-          this.lastSave = now;
-          this.persist();
-        }
-      } catch (e) {
-        if (!this.halted) await this.stop(String(e));
+      const now = performance.now();
+      if (now - this.lastTelemetry > 500) {
+        await this.stop("Telemetry gap exceeded 500 ms");
         return;
       }
-      this.nextSampleAt += period;
-      const after = performance.now();
-      while (this.nextSampleAt <= after) this.nextSampleAt += period;
+      this.lastTelemetry = now;
+      const sample: Sample = {
+        ...measurement,
+        t: sampleTime,
+        commandTimeMs,
+        throttle: sampleThrottle,
+        requestedOutputs,
+        outputs,
+        fcOutputs: measurement.outputs.length ? measurement.outputs : undefined,
+        latencyMs: now - t,
+      };
+      this.run.samples.push(sample);
+      this.update(this.run, "Running");
+      if (now - this.lastSave >= 250) {
+        this.lastSave = now;
+        this.persist();
+      }
+    } catch (e) {
+      if (!this.halted) await this.stop(String(e));
+      return;
+    }
+    if (this.halted) return;
+    this.sampling = false;
+    const elapsed = performance.now() - this.started;
+    let slot = Math.floor((elapsed * this.sampleRateHz) / 1000);
+    // Require a strictly future deadline even at fractional periods (30 Hz).
+    do {
+      this.nextSampleAt = (++slot * 1000) / this.sampleRateHz;
+    } while (this.nextSampleAt <= elapsed);
+    if (this.nextSampleAt < this.nextCommandAt) {
+      clearTimeout(this.timer);
+      this.tick();
     }
   }
   private persist() {
@@ -210,9 +218,7 @@ export class RunController {
   stop(reason: string, complete = false): Promise<void> {
     if (this.stopping) return this.stopping;
     this.halted = true;
-    this.worker?.terminate();
-    clearInterval(this.guard);
-    clearTimeout(this.startGuard);
+    clearTimeout(this.timer);
     this.update(this.run, "Stopping outputs…");
     this.stopping = (async () => {
       let stopError = "";

@@ -135,6 +135,7 @@ export function csv(run: Run) {
     "hx_age_ms",
     "hx_valid",
     "latency_ms",
+    "command_time_ms",
   ];
   return [
     head.join(","),
@@ -157,6 +158,7 @@ export function csv(run: Run) {
         s.hxAgeMs,
         s.hxValid,
         s.latencyMs,
+        s.commandTimeMs,
       ]
         .map(quote)
         .join(",");
