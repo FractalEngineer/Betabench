@@ -23,6 +23,13 @@ test("simulator, profile editing, run, history, calibration and exports", async 
   await expect(logRate).toHaveAttribute("min", "10");
   await expect(logRate).toHaveAttribute("max", "50");
   await expect(logRate).toHaveAttribute("step", "5");
+  const preRunTare = page.getByRole("checkbox", {
+    name: "Tare load cell before run",
+    exact: true,
+  });
+  await expect(preRunTare).toBeChecked();
+  await preRunTare.uncheck();
+  await expect(preRunTare).not.toBeChecked();
   await logRate.focus();
   await logRate.press("End");
   await expect(logRate).toHaveValue("50");
@@ -119,13 +126,14 @@ test("simulator, profile editing, run, history, calibration and exports", async 
   await expect(calibrate).not.toHaveClass(/primary/);
   expect(errors).toEqual([]);
 });
-test("stop countdown and a hidden page cannot resume a run", async ({
+test("stopping during tare never creates a run or starts the countdown", async ({
   page,
 }) => {
   await page.goto("");
   await page.getByRole("button", { name: "Try simulator" }).click();
   await page.getByLabel("Bench is secured and ready.").check();
   await page.getByRole("button", { name: /Run profile/ }).click();
+  await expect(page.getByText("TARING", { exact: true })).toBeVisible();
   await page
     .getByRole("button", { name: "STOP ALL MOTORS", exact: true })
     .first()
@@ -135,6 +143,8 @@ test("stop countdown and a hidden page cannot resume a run", async ({
   await expect(
     page.getByText("● RECORDING", { exact: true }),
   ).not.toBeVisible();
+  await page.getByRole("button", { name: "Run history" }).click();
+  await expect(page.getByRole("checkbox", { name: /Overlay/ })).toHaveCount(0);
 });
 
 test("ESC telemetry follows the selected motors with numbered readings", async ({

@@ -579,6 +579,14 @@ main {
   display: block;
   color: var(--muted);
 }
+.setup-checks {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0;
+}
+.setup-checks .enable-check {
+  margin: 0;
+}
 .run-button,
 .stop-button {
   width: 100%;
@@ -1242,6 +1250,9 @@ pre {
   .setup-panel .motor-buttons {
     margin: 0;
   }
+  .setup-panel .setup-checks {
+    grid-column: 1/-1;
+  }
   .setup-panel .enable-check {
     margin: 0;
   }
@@ -1367,7 +1378,7 @@ pre {
   .setup-panel .motor-buttons {
     margin-bottom: 12px;
   }
-  .setup-panel .enable-check {
+  .setup-panel .setup-checks {
     margin: 14px 0;
   }
   .setup-panel .run-button {

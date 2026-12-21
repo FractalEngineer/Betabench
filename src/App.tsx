@@ -150,11 +150,13 @@ export default function App() {
     const saved = Number(localStorage.getItem("log-rate-hz"));
     return saved >= 10 && saved <= 50 && saved % 5 === 0 ? saved : 20;
   });
+  const [tareBeforeRun, setTareBeforeRun] = useState(true);
   const [mass, setMass] = useState(100);
   const [massDirty, setMassDirty] = useState(false);
   const [measuredVoltage, setMeasuredVoltage] = useState("");
   const [measuredCurrent, setMeasuredCurrent] = useState("");
   const [meterStatus, setMeterStatus] = useState("");
+  const pendingStart = useRef<AbortController | undefined>(undefined);
   const controller = useRef<RunController | undefined>(undefined);
   const deviceRef = useRef<BenchDevice | undefined>(undefined);
   const runningRef = useRef(false);
@@ -188,6 +190,7 @@ export default function App() {
       })
       .catch((e) => setError(`Local storage unavailable: ${e}`));
     return () => {
+      pendingStart.current?.abort("Disconnected");
       void deviceRef.current?.close();
     };
   }, []);
@@ -196,10 +199,12 @@ export default function App() {
   }, [device]);
   useEffect(() => {
     const stop = () => {
-      if (document.hidden && controller.current)
-        void controller.current.stop("Page hidden");
+      if (!document.hidden) return;
+      pendingStart.current?.abort("Page hidden");
+      void controller.current?.stop("Page hidden");
     };
     const unload = () => {
+      pendingStart.current?.abort("Page hidden");
       void deviceRef.current?.stop();
     };
     document.addEventListener("visibilitychange", stop);
@@ -310,6 +315,7 @@ export default function App() {
         throw e;
       }
       link.onFault = (e) => {
+        pendingStart.current?.abort(e.message);
         setError(e.message);
         setEnabled(false);
         cliRef.current = undefined;
@@ -321,6 +327,7 @@ export default function App() {
     });
   }
   async function disconnect() {
+    pendingStart.current?.abort("Disconnected by user");
     await action(async () => {
       if (cliRef.current) await closeCli();
       if (controller.current)
@@ -336,14 +343,24 @@ export default function App() {
   }
   async function start() {
     if (!device || !enabled || runningRef.current || cliRef.current) return;
+    const pending = new AbortController();
+    pendingStart.current = pending;
+    controller.current = undefined;
+    runningRef.current = true;
+    setRunning(true);
     setError("");
     try {
       validateProfile(profile);
-      // Recorded runs need every output stopped before the controller arms.
       if (manualArmed.current || manualRef.current.some((value) => value > 0))
         await releaseManual();
-      runningRef.current = true;
-      setRunning(true);
+      pending.signal.throwIfAborted();
+      if (tareBeforeRun && device.identity.hx711) {
+        setStatus("Taring load cell…");
+        await device.tare();
+        pending.signal.throwIfAborted();
+      }
+      // Only now create the run, snapshot calibration and start the countdown.
+      pendingStart.current = undefined;
       setTab("bench");
       liveStart.current = undefined;
       manualArmed.current = false;
@@ -382,13 +399,24 @@ export default function App() {
       setActiveRun(c.run);
       await c.start();
     } catch (e) {
+      pendingStart.current = undefined;
+      setStatus(
+        pending.signal.aborted ? pending.signal.reason : "Run setup failed",
+      );
       runningRef.current = false;
       setRunning(false);
       setEnabled(false);
-      setError(String(e));
+      if (!pending.signal.aborted) setError(String(e));
     }
   }
   async function stop() {
+    if (pendingStart.current) {
+      pendingStart.current.abort("Emergency stop");
+      setStatus("Emergency stop");
+      setEnabled(false);
+      await device?.stop().catch((e) => setError(String(e)));
+      return;
+    }
     if (controller.current) {
       await controller.current.stop("Emergency stop");
       setRuns(await store.runs());
@@ -1115,24 +1143,43 @@ export default function App() {
                     onChange={(e) => setNotes(e.target.value)}
                     placeholder="Motor, ESC, propeller, battery"
                   />
-                  <label className="enable-check">
-                    <input
-                      type="checkbox"
-                      checked={enabled}
-                      disabled={!device || running || fcLocked}
-                      onChange={(e) => {
-                        setEnabled(e.target.checked);
-                        if (!e.target.checked && manualArmed.current)
-                          void releaseManual();
-                      }}
-                    />
-                    <span>
-                      Bench is secured and ready.
-                      <small>
-                        Enable outputs for a run and the manual sliders.
-                      </small>
-                    </span>
-                  </label>
+                  <div className="setup-checks">
+                    {identity?.hx711 && (
+                      <label className="enable-check">
+                        <input
+                          type="checkbox"
+                          aria-label="Tare load cell before run"
+                          checked={tareBeforeRun}
+                          disabled={running || fcLocked}
+                          onChange={(e) => setTareBeforeRun(e.target.checked)}
+                        />
+                        <span>
+                          Tare load cell before run
+                          <small>
+                            Leave unchecked to use the current tare offset.
+                          </small>
+                        </span>
+                      </label>
+                    )}
+                    <label className="enable-check">
+                      <input
+                        type="checkbox"
+                        checked={enabled}
+                        disabled={!device || running || fcLocked}
+                        onChange={(e) => {
+                          setEnabled(e.target.checked);
+                          if (!e.target.checked && manualArmed.current)
+                            void releaseManual();
+                        }}
+                      />
+                      <span>
+                        Bench is secured and ready.
+                        <small>
+                          Enable outputs for a run and the manual sliders.
+                        </small>
+                      </span>
+                    </label>
+                  </div>
                   <button
                     className="primary run-button"
                     disabled={
@@ -1204,11 +1251,13 @@ export default function App() {
                   <h2>Measurements</h2>
                   <span className="pill">
                     {running
-                      ? status === "Running"
-                        ? "● RECORDING"
-                        : status.startsWith("Starting")
-                          ? "COUNTDOWN"
-                          : "STOPPING"
+                      ? status === "Taring load cell…"
+                        ? "TARING"
+                        : status === "Running"
+                          ? "● RECORDING"
+                          : status.startsWith("Starting")
+                            ? "COUNTDOWN"
+                            : "STOPPING"
                       : "LIVE VIEW"}
                   </span>
                   <span
@@ -1276,7 +1325,11 @@ export default function App() {
                   />
                   <div className="chart-control">
                     <span className="chart-state">
-                      {running ? "REC" : held ? "HOLD" : "LIVE"}
+                      {running && status === "Running"
+                        ? "REC"
+                        : held
+                          ? "HOLD"
+                          : "LIVE"}
                     </span>
                     <button
                       className="icon"
