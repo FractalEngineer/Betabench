@@ -2,13 +2,19 @@ import { loadCalibration, persistCalibration } from "./storage";
 import { tareCalibration, weightCalibration } from "./calibration";
 import { MSP, HX, Parser, frame, packed, view } from "./protocol";
 import type { CliTransport } from "./cli";
+import {
+  EscTelemetryConditioner,
+  ESC_TELEMETRY_FRAME_INVALID,
+  type EscTelemetryOutput,
+  type EscTelemetryReading,
+} from "./telemetry";
 import type {
   BenchDevice,
   Calibration,
   CurrentMeterSettings,
   Identity,
   MeterSettings,
-  Sample,
+  SampleMeasurement,
   VoltageMeterSettings,
 } from "./types";
 
@@ -176,10 +182,9 @@ export class FlightController implements BenchDevice {
   private tared = false;
   private telemetryCounter = 0;
   private dshotTelemetryEnabled = false;
-  private motorTelemetry?: {
-    rpm: number[];
-    escTemperature: number[];
-  };
+  private motorTelemetry?: EscTelemetryOutput;
+  private escTelemetryConditioner = new EscTelemetryConditioner();
+  private commandedOutputs: number[] = [];
   constructor(readonly link: SerialLink) {}
   async discover() {
     const api = await this.link.request(MSP.API);
@@ -231,6 +236,7 @@ export class FlightController implements BenchDevice {
     const motorPoleCount = config[7] || 14;
     if (motorCount < 1 || motorCount > 8)
       throw Error("Unsupported motor count");
+    this.commandedOutputs = Array(motorCount).fill(1000);
     const advanced = await this.link.request(90);
     view(advanced, 10);
     if (![5, 6, 7].includes(advanced[3]) || advanced[9] !== 0)
@@ -359,7 +365,10 @@ export class FlightController implements BenchDevice {
     const data = packed(values.length * 2, (v) =>
       values.forEach((n, i) => v.setUint16(i * 2, n, true)),
     );
-    return (await this.link.request(MSP.SET_MOTOR, data, 2)) !== SUPERSEDED;
+    const sent =
+      (await this.link.request(MSP.SET_MOTOR, data, 2)) !== SUPERSEDED;
+    if (sent) this.commandedOutputs = [...values];
+    return sent;
   }
   async stop() {
     const data = packed(this.identity.motorCount * 2, (v) => {
@@ -367,6 +376,7 @@ export class FlightController implements BenchDevice {
         v.setUint16(i * 2, 1000, true);
     });
     await this.link.emergency(MSP.SET_MOTOR, data);
+    this.commandedOutputs = Array(this.identity.motorCount).fill(1000);
     const state = view(
       await this.link.request(MSP.MOTOR, new Uint8Array(), 3),
       this.identity.motorCount * 2,
@@ -386,8 +396,9 @@ export class FlightController implements BenchDevice {
       if (outputs.getUint16(i * 2, true) > 1000)
         throw Error("Stop all motors first");
   }
-  async sample(): Promise<Omit<Sample, "t" | "throttle">> {
+  async sample(): Promise<SampleMeasurement> {
     const data = await this.link.request(MSP.BATTERY);
+    const batteryAt = performance.now();
     if (++this.telemetryCounter % 5 === 0) {
       const state = await this.link.request(MSP.STATUS);
       if (view(state, 10).getUint32(6, true) & 1)
@@ -395,15 +406,21 @@ export class FlightController implements BenchDevice {
     }
     // RPM and ESC temperature should track the logger cadence rather than
     // repeating the last five-sample-old value.
-    await this.optionalMotorTelemetry();
+    const motorTelemetryAt = await this.optionalMotorTelemetry();
     const { voltage, current } = decodeBatteryState(
       data,
       this.identity.voltageSource,
       this.identity.currentSource,
     );
-    const hx = this.identity.hx711
-      ? decodeHxSample(await this.link.request(MSP.HX_SAMPLE), this.calibration)
-      : {};
+    let hx: ReturnType<typeof decodeHxSample> | Record<string, never> = {};
+    let hxResponseAt: number | undefined;
+    if (this.identity.hx711) {
+      const payload = await this.link.request(MSP.HX_SAMPLE);
+      hxResponseAt = performance.now();
+      hx = decodeHxSample(payload, this.calibration);
+    }
+    const now = performance.now();
+    const hxAgeMs = "hxAgeMs" in hx ? hx.hxAgeMs : undefined;
     return {
       voltage,
       current,
@@ -414,6 +431,17 @@ export class FlightController implements BenchDevice {
       outputs: [],
       ...this.motorTelemetry,
       ...hx,
+      sourceAgeMs: {
+        battery: now - batteryAt,
+        motorTelemetry:
+          motorTelemetryAt === undefined ? undefined : now - motorTelemetryAt,
+        hx:
+          hxAgeMs === undefined ||
+          hxAgeMs === 0xffffffff ||
+          hxResponseAt === undefined
+            ? undefined
+            : hxAgeMs + (now - hxResponseAt),
+      },
     };
   }
   private motorTelemetrySupported = true;
@@ -436,16 +464,31 @@ export class FlightController implements BenchDevice {
     if (!this.motorTelemetrySupported) return;
     try {
       const data = await this.link.request(MSP.MOTOR_TELEMETRY);
-      const v = view(data, 1);
+      const receivedAt = performance.now();
       const n = data[0];
-      view(data, 1 + n * 13);
-      const rpm: number[] = [],
-        escTemperature: number[] = [];
-      for (let i = 0; i < n; i++) {
-        rpm.push(v.getUint32(1 + i * 13, true));
-        escTemperature.push(data[7 + i * 13]);
+      if (n !== this.identity.motorCount || data.length !== 1 + n * 13) {
+        this.motorTelemetry = this.escTelemetryConditioner.hold(
+          this.identity.motorCount,
+          ESC_TELEMETRY_FRAME_INVALID,
+        );
+        return receivedAt;
       }
-      this.motorTelemetry = { rpm, escTemperature };
+      const v = view(data, 1 + n * 13);
+      const readings: EscTelemetryReading[] = [];
+      for (let i = 0; i < n; i++) {
+        const record = 1 + i * 13;
+        readings.push({
+          rpm: v.getUint32(record, true),
+          invalidPct: v.getUint16(record + 4, true),
+          temperature: data[record + 6],
+        });
+      }
+      this.motorTelemetry = this.escTelemetryConditioner.update(
+        readings,
+        this.commandedOutputs,
+        receivedAt,
+      );
+      return receivedAt;
     } catch (e) {
       if (e instanceof Unsupported) {
         this.motorTelemetrySupported = false;

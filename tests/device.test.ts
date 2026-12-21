@@ -208,12 +208,104 @@ describe("stock capability discovery", () => {
       1000, 2000, 3000, 4000, 5000,
     ]);
     expect(samples.at(-1)!.escTemperature![0]).toBe(45);
+    expect(samples.at(-1)!.escTelemetryInvalidPct).toEqual([0, 0, 0, 0]);
+    expect(samples.at(-1)!.escTelemetryRejected).toEqual([0, 0, 0, 0]);
     expect(
       request.mock.calls.filter(([c]) => c === MSP.MOTOR_TELEMETRY),
     ).toHaveLength(5);
     expect(request.mock.calls.filter(([c]) => c === MSP.STATUS)).toHaveLength(
       1,
     );
+  });
+  it("reports how old each serialized source is when a sample completes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const motorConfig = new Uint8Array(10);
+    motorConfig[6] = 4;
+    motorConfig[7] = 14;
+    motorConfig[8] = 1;
+    const telemetry = packed(1 + 4 * 13, (v) => {
+      v.setUint8(0, 4);
+      for (let i = 0; i < 4; i++) {
+        v.setUint32(1 + i * 13, 1000 + i, true);
+        v.setUint8(7 + i * 13, 60 + i);
+      }
+    });
+    const hx = packed(17, (v) => {
+      v.setUint8(0, 1);
+      v.setInt32(1, -42010, true);
+      v.setUint32(5, 1, true);
+      v.setUint32(9, 5, true);
+      v.setUint32(13, 1000, true);
+    });
+    const { d, request } = controller({
+      [MSP.MOTOR_CONFIG]: motorConfig,
+      [MSP.MOTOR_TELEMETRY]: telemetry,
+      [MSP.HX_SAMPLE]: hx,
+      [MSP.BATTERY]: new Uint8Array(11),
+      [MSP.STATUS]: new Uint8Array(10),
+    });
+    await d.discover();
+    request.mockImplementation(async (command: number) => {
+      const wait = (ms: number) =>
+        new Promise((resolve) => setTimeout(resolve, ms));
+      if (command === MSP.BATTERY) {
+        await wait(10);
+        return new Uint8Array(11);
+      }
+      if (command === MSP.MOTOR_TELEMETRY) {
+        await wait(5);
+        return telemetry;
+      }
+      if (command === MSP.HX_SAMPLE) {
+        await wait(15);
+        return hx;
+      }
+      if (command === MSP.STATUS) return new Uint8Array(10);
+      return new Uint8Array();
+    });
+    const pending = d.sample();
+    await vi.runAllTimersAsync();
+    const measured = await pending;
+    expect(measured.sourceAgeMs).toEqual({
+      battery: 20,
+      motorTelemetry: 15,
+      hx: 5,
+    });
+  });
+  it("keeps the last good ESC readings when an optional payload is malformed", async () => {
+    const motorConfig = new Uint8Array(10);
+    motorConfig[6] = 4;
+    motorConfig[7] = 14;
+    motorConfig[8] = 1;
+    let malformed = false;
+    const telemetry = packed(1 + 4 * 13, (v) => {
+      v.setUint8(0, 4);
+      for (let i = 0; i < 4; i++) {
+        v.setUint32(1 + i * 13, 1000 + i, true);
+        v.setUint8(7 + i * 13, 60 + i);
+      }
+    });
+    const { d, request } = controller({
+      [MSP.MOTOR_CONFIG]: motorConfig,
+      [MSP.BATTERY]: new Uint8Array(11),
+      [MSP.STATUS]: new Uint8Array(10),
+      [MSP.MOTOR_TELEMETRY]: telemetry,
+    });
+    await d.discover();
+    request.mockImplementation(async (command: number) => {
+      if (command === MSP.MOTOR_TELEMETRY)
+        return malformed ? new Uint8Array([4, 0]) : telemetry;
+      if (command === MSP.BATTERY) return new Uint8Array(11);
+      if (command === MSP.STATUS) return new Uint8Array(10);
+      return new Uint8Array();
+    });
+    await expect(d.sample()).resolves.toBeDefined();
+    malformed = true;
+    const held = await d.sample();
+    expect(held.escTelemetryRejected).toEqual([8, 8, 8, 8]);
+    expect(held.escTelemetryInvalidPct).toEqual([10000, 10000, 10000, 10000]);
+    expect(held.rpm).toEqual([1000, 1001, 1002, 1003]);
+    expect(held.escTemperature).toEqual([60, 61, 62, 63]);
   });
   it("rejects armed, reversible and non-DShot controllers", async () => {
     for (const changes of [

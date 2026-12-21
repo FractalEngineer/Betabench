@@ -230,24 +230,25 @@ export default function App() {
       while (!cancelled) {
         if (!runningRef.current && !busyRef.current && !cliRef.current) {
           try {
-            const s = await device.sample();
+            const raw = await device.sample();
             if (!cancelled && !runningRef.current) {
-              setSample({
-                ...s,
-                throttle: Math.max(0, ...manualRef.current),
-              });
               const now = performance.now();
+              const { sourceAgeMs, ...s } = raw;
               liveStart.current ??= now;
               const t = now - liveStart.current;
+              const sourceTime = (ageMs: number | undefined) =>
+                ageMs === undefined ? undefined : Math.max(0, t - ageMs);
+              const timed = {
+                ...s,
+                t,
+                batteryTimeMs: sourceTime(sourceAgeMs?.battery),
+                motorTelemetryTimeMs: sourceTime(sourceAgeMs?.motorTelemetry),
+                hxTimeMs: sourceTime(sourceAgeMs?.hx),
+                throttle: Math.max(0, ...manualRef.current),
+              };
+              setSample(timed);
               setLive((previous) => {
-                const next = [
-                  ...previous,
-                  {
-                    ...s,
-                    t,
-                    throttle: Math.max(0, ...manualRef.current),
-                  },
-                ];
+                const next = [...previous, timed];
                 const cutoff = t - LIVE_WINDOW_MS;
                 let drop = 0;
                 while (drop < next.length && next[drop].t < cutoff) drop++;
@@ -701,6 +702,16 @@ export default function App() {
   const activeMotors = [...activeMotorSelection].sort((a, b) => a - b);
   const selectedMotorTelemetry =
     activeMotors.length > 0 && identity?.motorTelemetrySupported !== false;
+  const escLinkDegraded =
+    selectedMotorTelemetry &&
+    activeMotors.some(
+      (motor) => (sample.escTelemetryInvalidPct?.[motor] ?? 0) >= 5000,
+    );
+  const escValueHeld =
+    selectedMotorTelemetry &&
+    activeMotors.some(
+      (motor) => ((sample.escTelemetryRejected?.[motor] ?? 0) & 3) !== 0,
+    );
   const efficiency =
     sample.thrustG !== undefined &&
     sample.power !== undefined &&
@@ -1260,6 +1271,23 @@ export default function App() {
                             : "STOPPING"
                       : "LIVE VIEW"}
                   </span>
+                  {escLinkDegraded ? (
+                    <span
+                      className="pill warn"
+                      title="Betaflight reports at least 50% invalid DShot telemetry packets. RPM and ESC temperature are held at their last accepted values."
+                    >
+                      ESC TLM DEGRADED
+                    </span>
+                  ) : (
+                    escValueHeld && (
+                      <span
+                        className="pill warn"
+                        title="An implausible isolated RPM or ESC temperature value was rejected and replaced with the last accepted value."
+                      >
+                        ESC TLM HELD
+                      </span>
+                    )
+                  )}
                   <span
                     className="telemetry-rate"
                     title="Achieved sample rate and longest interval between consecutive samples in the displayed trace. In live view this is the polling rate; during a run it is the actual logging rate. A gap above the expected period means a sample was delayed or missed."

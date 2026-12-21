@@ -136,6 +136,11 @@ export function csv(run: Run) {
     "hx_valid",
     "latency_ms",
     "command_time_ms",
+    "battery_time_ms",
+    "motor_telemetry_time_ms",
+    "hx_time_ms",
+    "esc_telemetry_invalid_pct",
+    "esc_telemetry_rejected",
   ];
   return [
     head.join(","),
@@ -159,6 +164,11 @@ export function csv(run: Run) {
         s.hxValid,
         s.latencyMs,
         s.commandTimeMs,
+        s.batteryTimeMs,
+        s.motorTelemetryTimeMs,
+        s.hxTimeMs,
+        s.escTelemetryInvalidPct?.join(";"),
+        s.escTelemetryRejected?.join(";"),
       ]
         .map(quote)
         .join(",");
@@ -208,15 +218,35 @@ export function validateRun(value: unknown): Run {
       "thrustG",
       "raw",
       "hxAgeMs",
+      "batteryTimeMs",
+      "motorTelemetryTimeMs",
+      "hxTimeMs",
     ] as const)
       if (s[key] !== undefined && !Number.isFinite(s[key]))
         throw Error("Invalid measurement value");
     for (const key of ["rpm", "escTemperature"] as const)
       if (
         s[key] !== undefined &&
-        (!Array.isArray(s[key]) || !s[key].every((n) => Number.isFinite(n)))
+        (!Array.isArray(s[key]) ||
+          !s[key].every((n) => n === undefined || Number.isFinite(n)))
       )
         throw Error("Invalid motor telemetry");
+    if (
+      s.escTelemetryInvalidPct !== undefined &&
+      (!Array.isArray(s.escTelemetryInvalidPct) ||
+        !s.escTelemetryInvalidPct.every(
+          (n) => Number.isInteger(n) && n >= 0 && n <= 10000,
+        ))
+    )
+      throw Error("Invalid ESC telemetry quality");
+    if (
+      s.escTelemetryRejected !== undefined &&
+      (!Array.isArray(s.escTelemetryRejected) ||
+        !s.escTelemetryRejected.every(
+          (n) => Number.isInteger(n) && n >= 0 && n <= 15,
+        ))
+    )
+      throw Error("Invalid ESC telemetry status");
   }
   return { ...structuredClone(r), profile };
 }

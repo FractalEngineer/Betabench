@@ -84,7 +84,9 @@ export class RunController {
       this.throttle = 0;
       this.outputs = Array(this.device.identity.motorCount).fill(1000);
       this.transmitted = [...this.outputs];
-      const initial = await this.device.sample();
+      const initialMeasurement = await this.device.sample();
+      const { sourceAgeMs: _initialSourceAgeMs, ...initial } =
+        initialMeasurement;
       if (this.halted) {
         await this.device.stop();
         return;
@@ -295,23 +297,41 @@ export class RunController {
       const delivered = delivery ? await delivery : undefined;
       if (this.halted) return;
       const outputs = delivered ? [...delivered] : [...this.transmitted];
-      const measurement = await this.device.sample();
+      const rawMeasurement = await this.device.sample();
       if (this.halted) return;
+      const { sourceAgeMs, ...measurement } = rawMeasurement;
       const now = performance.now();
       if (now - this.lastTelemetry > 500) {
         await this.stop("Telemetry gap exceeded 500 ms");
         return;
       }
       this.lastTelemetry = now;
+      const latencyMs = now - scheduledAt;
+      const sourceTime = (ageMs: number | undefined) =>
+        ageMs === undefined
+          ? undefined
+          : Math.max(0, sampleTime + latencyMs - ageMs);
+      let hxTimeMs = sourceTime(sourceAgeMs?.hx);
+      const previous = this.run.samples.at(-1);
+      if (
+        hxTimeMs !== undefined &&
+        measurement.hxSequence !== undefined &&
+        previous?.hxSequence === measurement.hxSequence &&
+        previous.hxTimeMs !== undefined
+      )
+        hxTimeMs = previous.hxTimeMs;
       const sample: Sample = {
         ...measurement,
         t: sampleTime,
+        batteryTimeMs: sourceTime(sourceAgeMs?.battery),
+        motorTelemetryTimeMs: sourceTime(sourceAgeMs?.motorTelemetry),
+        hxTimeMs,
         commandTimeMs,
         throttle: sampleThrottle,
         requestedOutputs,
         outputs,
         fcOutputs: measurement.outputs.length ? measurement.outputs : undefined,
-        latencyMs: now - scheduledAt,
+        latencyMs,
       };
       this.run.samples.push(sample);
       this.update(this.run, "Running");

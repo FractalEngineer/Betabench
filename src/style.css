@@ -343,6 +343,10 @@ main {
   white-space: nowrap;
   color: var(--muted);
 }
+.pill.warn {
+  color: var(--accent);
+  border-color: var(--accent);
+}
 .section-heading {
   display: flex;
   align-items: center;

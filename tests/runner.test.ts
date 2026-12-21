@@ -149,6 +149,38 @@ describe("run lifecycle", () => {
       expect(sample.t - sample.commandTimeMs!).toBeLessThan(20);
     }
   });
+  it("maps source completion ages onto the playback timeline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    vi.spyOn(store, "saveRun").mockResolvedValue();
+    vi.spyOn(store, "appendRun").mockResolvedValue();
+    const d = new Simulator();
+    const read = d.sample.bind(d);
+    let preview = true;
+    vi.spyOn(d, "sample").mockImplementation(async () => {
+      if (preview) {
+        preview = false;
+        return read();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      return {
+        ...(await read()),
+        sourceAgeMs: { battery: 45, motorTelemetry: 30, hx: 20 },
+      };
+    });
+    const r = new RunController(d, presets[1], [0], "", () => {}, 50);
+    const starting = r.start();
+    await vi.advanceTimersByTimeAsync(3001);
+    await starting;
+    await vi.advanceTimersByTimeAsync(70);
+    expect(r.run.samples[0]).toMatchObject({
+      t: 0,
+      latencyMs: 60,
+      batteryTimeMs: 15,
+      motorTelemetryTimeMs: 30,
+      hxTimeMs: 40,
+    });
+    await r.stop("done");
+  });
   it("keeps required profile samples when telemetry spans several slots", async () => {
     const profile = {
       ...presets[1],

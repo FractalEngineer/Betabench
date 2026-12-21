@@ -38,11 +38,21 @@ describe("local results", () => {
     r.samples[0].current = 1.25;
     r.samples[0].rpm = [2100, 0];
     r.samples[0].escTemperature = [42, 40];
+    r.samples[0].batteryTimeMs = 12;
+    r.samples[0].motorTelemetryTimeMs = 15;
+    r.samples[0].hxTimeMs = 8;
+    r.samples[0].escTelemetryInvalidPct = [0, 250];
+    r.samples[0].escTelemetryRejected = [0, 4];
     const text = csv(r);
     expect(text).toContain("voltage_V,current_A,power_W");
     expect(text).toContain("rpm,esc_temperature_C");
+    expect(text).toContain(
+      "battery_time_ms,motor_telemetry_time_ms,hx_time_ms",
+    );
+    expect(text).toContain("esc_telemetry_invalid_pct,esc_telemetry_rejected");
     expect(text.split("\r\n")[1]).toContain(',,"1.25",');
     expect(text.split("\r\n")[1]).toContain('"2100;0","42;40"');
+    expect(text.split("\r\n")[1]).toContain('"0;250","0;4"');
     expect(text).not.toContain("undefined");
   });
   it("names downloads from sanitized notes with safe fallbacks", () => {

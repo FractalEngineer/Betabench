@@ -51,12 +51,17 @@ export type Identity = {
 };
 export type Sample = {
   t: number;
+  batteryTimeMs?: number;
+  motorTelemetryTimeMs?: number;
+  hxTimeMs?: number;
   fcTime?: number;
   voltage?: number;
   current?: number;
   power?: number;
-  rpm?: number[];
-  escTemperature?: number[];
+  rpm?: (number | undefined)[];
+  escTemperature?: (number | undefined)[];
+  escTelemetryInvalidPct?: number[];
+  escTelemetryRejected?: number[];
   thrustG?: number;
   raw?: number;
   hxSequence?: number;
@@ -70,6 +75,14 @@ export type Sample = {
   throttle: number;
   latencyMs?: number;
   commandTimeMs?: number;
+};
+export type SourceAgeMs = {
+  battery?: number;
+  motorTelemetry?: number;
+  hx?: number;
+};
+export type SampleMeasurement = Omit<Sample, "t" | "throttle"> & {
+  sourceAgeMs?: SourceAgeMs;
 };
 export type Run = {
   timing?: "profile-monotonic-v1" | "profile-synchronous-v1";
@@ -96,7 +109,7 @@ export interface BenchDevice {
   stop(): Promise<void>;
   reboot?(): Promise<void>;
   transport?: CliTransport;
-  sample(): Promise<Omit<Sample, "t" | "throttle">>;
+  sample(): Promise<SampleMeasurement>;
   tare(): Promise<void>;
   calibrate(grams: number): Promise<void>;
   saveCalibration(): Promise<void>;

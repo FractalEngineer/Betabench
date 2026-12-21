@@ -106,6 +106,14 @@ function measurementValue(
   else value = sample.escTemperature?.[motor ?? -1];
   return value !== undefined && Number.isFinite(value) ? value : undefined;
 }
+export function metricTimeMs(sample: Sample, key: Metric) {
+  if (key === "thrustG" || key === "efficiency")
+    return sample.hxTimeMs ?? sample.t;
+  if (key === "voltage" || key === "current" || key === "power")
+    return sample.batteryTimeMs ?? sample.t;
+  if (isMotorMetric(key)) return sample.motorTelemetryTimeMs ?? sample.t;
+  return sample.t;
+}
 function interpolatedValue(
   samples: Sample[],
   timeMs: number,
@@ -114,15 +122,16 @@ function interpolatedValue(
   unit: LoadUnit,
 ) {
   if (!samples.length) return undefined;
-  if (timeMs <= samples[0].t)
+  const timeAt = (index: number) => metricTimeMs(samples[index], key);
+  if (timeMs <= timeAt(0))
     return measurementValue(samples[0], key, motor, unit);
-  if (timeMs >= samples.at(-1)!.t)
+  if (timeMs >= timeAt(samples.length - 1))
     return measurementValue(samples.at(-1), key, motor, unit);
   let low = 0;
   let high = samples.length - 1;
   while (low < high) {
     const middle = (low + high) >> 1;
-    if (samples[middle].t < timeMs) low = middle + 1;
+    if (timeAt(middle) < timeMs) low = middle + 1;
     else high = middle;
   }
   const after = samples[low];
@@ -130,9 +139,11 @@ function interpolatedValue(
   const start = measurementValue(before, key, motor, unit);
   const end = measurementValue(after, key, motor, unit);
   if (start === undefined || end === undefined) return undefined;
-  const span = after.t - before.t;
+  const startTime = timeAt(low - 1);
+  const endTime = timeAt(low);
+  const span = endTime - startTime;
   if (span <= 0) return end;
-  const ratio = Math.max(0, Math.min(1, (timeMs - before.t) / span));
+  const ratio = Math.max(0, Math.min(1, (timeMs - startTime) / span));
   return start + (end - start) * ratio;
 }
 function formatMeasurement(value: number | undefined, key: Metric) {
@@ -390,6 +401,11 @@ export function MeasurementsChart({
                       ? q.thrustG / q.power
                       : undefined,
                 }));
+              const linePoints = (key: Metric) =>
+                points.map((point) => ({
+                  ...point,
+                  seconds: metricTimeMs(point, key) / 1000,
+                }));
               const strokeDasharray = chartPattern(index).dash;
               return units.flatMap((axis) => {
                 if (axis.kind === "metric") {
@@ -398,7 +414,7 @@ export function MeasurementsChart({
                     <Line
                       key={`${s.id}-${key}`}
                       name={`${seriesLabel(s)} · ${metrics[key].label} (${metricUnit(key, unit)})`}
-                      data={points}
+                      data={linePoints(key)}
                       dataKey={key}
                       yAxisId={key}
                       stroke={metrics[key].color}
@@ -419,7 +435,7 @@ export function MeasurementsChart({
                       <Line
                         key={`${s.id}-${key}-${motor}`}
                         name={`${seriesLabel(s)} · ${label} (${metricUnit(key, unit)})`}
-                        data={points.map((q) => ({
+                        data={linePoints(key).map((q) => ({
                           ...q,
                           value:
                             key === "escTemp"
