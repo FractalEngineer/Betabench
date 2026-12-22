@@ -51,6 +51,7 @@ import { RunController } from "./runner";
 import { store, download, csv, exportFilename, validateRun } from "./storage";
 import { ProfileEditor } from "./ProfileEditor";
 import { ComboBox } from "./ComboBox";
+import { summarizeRun } from "./summary";
 
 const ResourceSetup = lazy(() =>
   import("./ResourceSetup").then((m) => ({ default: m.ResourceSetup })),
@@ -65,32 +66,6 @@ const LIVE_LIMIT = 4000;
 const RUN_RENDER_INTERVAL_MS = 200;
 type CliLine = { kind: "in" | "out" | "error"; text: string };
 const CLI_LOG_LIMIT = 600;
-type PeakMeasurements = {
-  thrustG?: number;
-  current?: number;
-  power?: number;
-  efficiency?: number;
-};
-function measurementsAtMaxThrust(run: Run): PeakMeasurements {
-  let peak: Sample | undefined;
-  for (const sample of run.samples)
-    if (
-      sample.thrustG !== undefined &&
-      Number.isFinite(sample.thrustG) &&
-      (peak === undefined || sample.thrustG > peak.thrustG!)
-    )
-      peak = sample;
-  if (!peak) return {};
-  return {
-    thrustG: peak.thrustG,
-    current: peak.current,
-    power: peak.power,
-    efficiency:
-      peak.thrustG !== undefined && peak.power !== undefined && peak.power > 0
-        ? peak.thrustG / peak.power
-        : undefined,
-  };
-}
 // The CLI echoes what we type, so the raw session text is shown as-is, the way a
 // terminal does it.
 function cliLines(text: string): CliLine[] {
@@ -1482,11 +1457,12 @@ export default function App() {
                       const overlayIndex = overlays.indexOf(r.id);
                       const overlaySelected = overlayIndex >= 0;
                       const pattern = chartPattern(overlayIndex);
-                      const peak = measurementsAtMaxThrust(r);
-                      const peakThrust =
-                        peak.thrustG === undefined
+                      const summary = summarizeRun(r);
+                      const held = summary.basis === "held";
+                      const displayThrust =
+                        summary.thrustG === undefined
                           ? undefined
-                          : peak.thrustG * loadUnits[loadUnit].factor;
+                          : summary.thrustG * loadUnits[loadUnit].factor;
                       return (
                         <article
                           className={`run-row${
@@ -1536,39 +1512,55 @@ export default function App() {
                             </small>
                             <dl
                               className="run-summary"
-                              aria-label="Measurements at maximum thrust"
-                              title="Current, power and efficiency sampled at peak measured thrust"
+                              aria-label={
+                                held
+                                  ? "Measurements at the last full-throttle hold"
+                                  : "Measurements at maximum thrust"
+                              }
+                              title={
+                                held
+                                  ? "Averaged over +/-100 ms around the midpoint of the last full-throttle hold"
+                                  : "Current, power and efficiency sampled at peak measured thrust"
+                              }
                             >
                               <div>
-                                <dt>Max thrust</dt>
+                                <dt>
+                                  {held ? "Sustained thrust" : "Max thrust"}
+                                </dt>
                                 <dd>
-                                  {peakThrust === undefined
+                                  {displayThrust === undefined
                                     ? "—"
-                                    : `${fmt(peakThrust)} ${loadUnit}`}
+                                    : `${fmt(displayThrust)} ${loadUnit}`}
                                 </dd>
                               </div>
                               <div>
-                                <dt>Current @ max</dt>
+                                <dt>
+                                  {held ? "Current @ hold" : "Current @ max"}
+                                </dt>
                                 <dd>
-                                  {peak.current === undefined
+                                  {summary.current === undefined
                                     ? "—"
-                                    : `${fmt(peak.current)} A`}
+                                    : `${fmt(summary.current)} A`}
                                 </dd>
                               </div>
                               <div>
-                                <dt>Power @ max</dt>
+                                <dt>{held ? "Power @ hold" : "Power @ max"}</dt>
                                 <dd>
-                                  {peak.power === undefined
+                                  {summary.power === undefined
                                     ? "—"
-                                    : `${fmt(peak.power)} W`}
+                                    : `${fmt(summary.power)} W`}
                                 </dd>
                               </div>
                               <div>
-                                <dt>Efficiency @ max</dt>
+                                <dt>
+                                  {held
+                                    ? "Efficiency @ hold"
+                                    : "Efficiency @ max"}
+                                </dt>
                                 <dd>
-                                  {peak.efficiency === undefined
+                                  {summary.efficiency === undefined
                                     ? "—"
-                                    : `${fmt(peak.efficiency)} g/W`}
+                                    : `${fmt(summary.efficiency)} g/W`}
                                 </dd>
                               </div>
                             </dl>
