@@ -29,6 +29,19 @@ it("rejects insufficient, unstable, tiny and invalid calibration captures", () =
   expect(() => weightCalibration(Array(10).fill(101), previous, 100)).toThrow();
   expect(() => weightCalibration(Array(10).fill(42000), previous, 0)).toThrow();
 });
+it("accepts high-rate HX711 noise around a stable mean", () => {
+  const noisyTare = Array.from(
+    { length: 50 },
+    (_, i) => 100 + (i % 2 ? 70 : -70),
+  );
+  expect(tareCalibration(noisyTare, previous).offset).toBe(100);
+
+  const noisyLoad = Array.from(
+    { length: 50 },
+    (_, i) => 4300 + (i % 2 ? 70 : -70),
+  );
+  expect(weightCalibration(noisyLoad, previous, 10).countsPerGram).toBe(420);
+});
 it("saves independently per FC UID and keeps log units in grams", async () => {
   await persistCalibration("one", previous);
   await persistCalibration("two", { ...previous, countsPerGram: -420 });

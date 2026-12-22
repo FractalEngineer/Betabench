@@ -1,4 +1,8 @@
 import type { Calibration } from "./types";
+// The HX711's high-rate mode has more raw noise than 10 SPS; 150 counts RMS
+// is still far below a loaded stand's signal while allowing an unloaded tare.
+const CAPTURE_NOISE_FLOOR = 150;
+const MAX_TARE_VARIANCE = CAPTURE_NOISE_FLOOR ** 2;
 export function captureStatistics(values: number[]) {
   if (values.length < 8 || values.some((n) => !Number.isFinite(n)))
     throw Error("At least eight fresh samples are required");
@@ -12,7 +16,8 @@ export function tareCalibration(
   current: Calibration,
 ): Calibration {
   const { mean, variance } = captureStatistics(values);
-  if (variance > 2500) throw Error("Load is unstable; tare was not changed");
+  if (variance > MAX_TARE_VARIANCE)
+    throw Error("Load is unstable; tare was not changed");
   return { ...current, offset: Math.round(mean), saved: false };
 }
 export function weightCalibration(
@@ -24,7 +29,7 @@ export function weightCalibration(
     throw Error("Known mass must be 0.001–500000 g");
   const { mean, variance } = captureStatistics(values);
   const delta = mean - current.offset;
-  const limit = Math.max(50, Math.abs(delta) * 0.005);
+  const limit = Math.max(CAPTURE_NOISE_FLOOR, Math.abs(delta) * 0.005);
   if (
     variance > limit ** 2 ||
     Math.abs(delta) <= Math.max(10, 10 * Math.sqrt(variance))
