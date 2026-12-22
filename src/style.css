@@ -579,10 +579,6 @@ main {
   margin: 18px 0;
   line-height: 1.5;
 }
-.enable-check small {
-  display: block;
-  color: var(--muted);
-}
 .setup-checks {
   display: grid;
   gap: 10px;

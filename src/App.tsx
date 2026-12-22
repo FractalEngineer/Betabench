@@ -1139,12 +1139,7 @@ export default function App() {
                           disabled={running || fcLocked}
                           onChange={(e) => setTareBeforeRun(e.target.checked)}
                         />
-                        <span>
-                          Tare load cell before run
-                          <small>
-                            Leave unchecked to use the current tare offset.
-                          </small>
-                        </span>
+                        <span>Tare load cell before run</span>
                       </label>
                     )}
                     <label className="enable-check">
@@ -1158,12 +1153,7 @@ export default function App() {
                             void releaseManual();
                         }}
                       />
-                      <span>
-                        Bench is secured and ready.
-                        <small>
-                          Enable outputs for a run and the manual sliders.
-                        </small>
-                      </span>
+                      <span>Bench is secured and ready.</span>
                     </label>
                   </div>
                   <button
@@ -1968,10 +1958,7 @@ export default function App() {
                               void releaseManual();
                           }}
                         />
-                        <span>
-                          Bench is secured and ready.
-                          <small>Enable outputs for motor spin.</small>
-                        </span>
+                        <span>Bench is secured and ready.</span>
                       </label>
                       <div className="motor-sliders">
                         {manual.map((value, i) => (
