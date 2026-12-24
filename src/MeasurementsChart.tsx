@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import {
   CartesianGrid,
   Line,
@@ -73,11 +74,78 @@ export type ChartSeries = {
   notes?: string;
   samples: Sample[];
   motors?: number[];
+  _efficiency?: (number | undefined)[];
 };
 const seriesLabel = (series: ChartSeries) =>
   series.notes?.trim() || series.name;
 const metricUnit = (key: Metric, unit: LoadUnit) =>
   key === "thrustG" ? unit : metrics[key].unit;
+const EFFICIENCY_WINDOW_MS = 400;
+const EFFICIENCY_GATE_START_W = 0.5;
+const EFFICIENCY_GATE_FULL_W = 2;
+function smoothstep(start: number, end: number, value: number) {
+  const t = Math.max(0, Math.min(1, (value - start) / (end - start)));
+  return t * t * (3 - 2 * t);
+}
+export function chartEfficiency(
+  sample: { thrustG?: number; power?: number } | undefined,
+) {
+  if (!sample || sample.thrustG === undefined || sample.power === undefined)
+    return undefined;
+  if (!(sample.power > 0)) return 0;
+  // Fade low-power samples in instead of stepping at a hard cutoff. The
+  // current meter quantizes in 0.01 A steps, so a hard threshold makes the
+  // efficiency trace jump from zero to several g/W in one sample.
+  const gate = smoothstep(
+    EFFICIENCY_GATE_START_W,
+    EFFICIENCY_GATE_FULL_W,
+    sample.power,
+  );
+  return (Math.max(0, sample.thrustG) / sample.power) * gate;
+}
+export function efficiencySeries(samples: Sample[]) {
+  const raw = samples.map(chartEfficiency);
+  const times = samples.map((sample) => metricTimeMs(sample, "efficiency"));
+  const order = samples
+    .map((_, index) => index)
+    .sort((a, b) => times[a] - times[b]);
+  const sortedTimes = order.map((index) => times[index]);
+  const counts = new Array<number>(samples.length + 1).fill(0);
+  const sums = new Array<number>(samples.length + 1).fill(0);
+  for (let i = 0; i < order.length; i++) {
+    const value = raw[order[i]];
+    counts[i + 1] = counts[i] + (value === undefined ? 0 : 1);
+    sums[i + 1] = sums[i] + (value ?? 0);
+  }
+  const lower = (value: number) => {
+    let low = 0;
+    let high = sortedTimes.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (sortedTimes[middle] < value) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+  const upper = (value: number) => {
+    let low = 0;
+    let high = sortedTimes.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (sortedTimes[middle] <= value) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+  const half = EFFICIENCY_WINDOW_MS / 2;
+  return samples.map((_, index) => {
+    const time = times[index];
+    const start = lower(time - half);
+    const end = upper(time + half);
+    const count = counts[end] - counts[start];
+    return count ? (sums[end] - sums[start]) / count : undefined;
+  });
+}
 function measurementValue(
   sample: Sample | undefined,
   key: Metric,
@@ -95,13 +163,7 @@ function measurementValue(
       sample.thrustG === undefined
         ? undefined
         : sample.thrustG * loadUnits[unit].factor;
-  else if (key === "efficiency")
-    value =
-      sample.thrustG !== undefined &&
-      sample.power !== undefined &&
-      sample.power > 0
-        ? sample.thrustG / sample.power
-        : undefined;
+  else if (key === "efficiency") value = chartEfficiency(sample);
   else if (key === "rpm") value = sample.rpm?.[motor ?? -1];
   else value = sample.escTemperature?.[motor ?? -1];
   return value !== undefined && Number.isFinite(value) ? value : undefined;
@@ -115,18 +177,21 @@ export function metricTimeMs(sample: Sample, key: Metric) {
   return sample.t;
 }
 function interpolatedValue(
-  samples: Sample[],
+  series: ChartSeries,
   timeMs: number,
   key: Metric,
   motor: number | undefined,
   unit: LoadUnit,
 ) {
+  const samples = series.samples;
   if (!samples.length) return undefined;
   const timeAt = (index: number) => metricTimeMs(samples[index], key);
-  if (timeMs <= timeAt(0))
-    return measurementValue(samples[0], key, motor, unit);
-  if (timeMs >= timeAt(samples.length - 1))
-    return measurementValue(samples.at(-1), key, motor, unit);
+  const valueAt = (index: number) =>
+    key === "efficiency" && series._efficiency
+      ? series._efficiency[index]
+      : measurementValue(samples[index], key, motor, unit);
+  if (timeMs <= timeAt(0)) return valueAt(0);
+  if (timeMs >= timeAt(samples.length - 1)) return valueAt(samples.length - 1);
   let low = 0;
   let high = samples.length - 1;
   while (low < high) {
@@ -134,10 +199,8 @@ function interpolatedValue(
     if (timeAt(middle) < timeMs) low = middle + 1;
     else high = middle;
   }
-  const after = samples[low];
-  const before = samples[low - 1];
-  const start = measurementValue(before, key, motor, unit);
-  const end = measurementValue(after, key, motor, unit);
+  const start = valueAt(low - 1);
+  const end = valueAt(low);
   if (start === undefined || end === undefined) return undefined;
   const startTime = timeAt(low - 1);
   const endTime = timeAt(low);
@@ -167,6 +230,167 @@ function percentDifference(
   )
     return undefined;
   return ((value - baseline) / Math.abs(baseline)) * 100;
+}
+function CanvasChart({
+  series,
+  selected,
+  unit,
+}: {
+  series: ChartSeries[];
+  selected: Metric[];
+  unit: LoadUnit;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const active = metricOrder.filter(
+    (key) =>
+      selected.includes(key) &&
+      (!isMotorMetric(key) || series.some((s) => s.motors?.length)),
+  );
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return;
+    const context = canvas.getContext("2d");
+    if (!context) return;
+
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    canvas.width = Math.round(rect.width * dpr);
+    canvas.height = Math.round(rect.height * dpr);
+    context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    context.clearRect(0, 0, rect.width, rect.height);
+
+    const style = getComputedStyle(canvas);
+    const fontFamily = style.fontFamily || "sans-serif";
+    const border = style.getPropertyValue("--border").trim() || "#333";
+    const muted = style.getPropertyValue("--muted").trim() || "#888";
+    const pad = { left: 12, right: 12, top: 10, bottom: 22 };
+    const plotWidth = rect.width - pad.left - pad.right;
+    const plotHeight = rect.height - pad.top - pad.bottom;
+    if (plotWidth <= 0 || plotHeight <= 0) return;
+
+    let timeMin = Infinity;
+    let timeMax = -Infinity;
+    for (const item of series)
+      for (const key of active)
+        for (const sample of item.samples) {
+          const time = metricTimeMs(sample, key);
+          if (!Number.isFinite(time)) continue;
+          timeMin = Math.min(timeMin, time);
+          timeMax = Math.max(timeMax, time);
+        }
+    if (!Number.isFinite(timeMin) || !Number.isFinite(timeMax)) return;
+    if (timeMax <= timeMin) timeMax = timeMin + 1;
+
+    const x = (time: number) =>
+      pad.left + ((time - timeMin) / (timeMax - timeMin)) * plotWidth;
+    const y = (value: number, min: number, max: number) =>
+      pad.top + plotHeight - ((value - min) / (max - min || 1)) * plotHeight;
+
+    context.strokeStyle = border;
+    context.lineWidth = 1;
+    context.globalAlpha = 0.65;
+    for (let i = 0; i <= 4; i++) {
+      const lineY = pad.top + (plotHeight * i) / 4;
+      context.beginPath();
+      context.moveTo(pad.left, lineY);
+      context.lineTo(pad.left + plotWidth, lineY);
+      context.stroke();
+      const lineX = pad.left + (plotWidth * i) / 4;
+      context.beginPath();
+      context.moveTo(lineX, pad.top);
+      context.lineTo(lineX, pad.top + plotHeight);
+      context.stroke();
+    }
+
+    context.globalAlpha = 1;
+    context.fillStyle = muted;
+    context.font = `10px ${fontFamily}`;
+    context.textAlign = "center";
+    context.textBaseline = "bottom";
+    for (let i = 0; i <= 4; i++) {
+      const time = timeMin + ((timeMax - timeMin) * i) / 4;
+      context.fillText(
+        `${(time / 1000).toFixed(1)}s`,
+        pad.left + (plotWidth * i) / 4,
+        rect.height - 4,
+      );
+    }
+
+    const drawSeries = (
+      points: Array<{ time: number; value: number | undefined }>,
+      color: string,
+    ) => {
+      const values = points
+        .map((point) => point.value)
+        .filter((value): value is number => value !== undefined);
+      if (values.length < 2) return;
+      let min = Math.min(...values);
+      let max = Math.max(...values);
+      const span = max - min;
+      if (span <= 0) {
+        min -= 1;
+        max += 1;
+      } else {
+        min -= span * 0.05;
+        max += span * 0.05;
+      }
+      context.strokeStyle = color;
+      context.lineWidth = 1.8;
+      context.lineJoin = "round";
+      context.lineCap = "round";
+      context.beginPath();
+      let drawing = false;
+      for (const point of points) {
+        if (point.value === undefined) {
+          drawing = false;
+          continue;
+        }
+        const px = x(point.time);
+        const py = y(point.value, min, max);
+        if (drawing) context.lineTo(px, py);
+        else context.moveTo(px, py);
+        drawing = true;
+      }
+      context.stroke();
+    };
+
+    for (const item of series) {
+      for (const key of active.filter((metric) => !isMotorMetric(metric))) {
+        drawSeries(
+          item.samples.map((sample, index) => ({
+            time: metricTimeMs(sample, key),
+            value:
+              key === "efficiency" && item._efficiency
+                ? item._efficiency[index]
+                : measurementValue(sample, key, undefined, unit),
+          })),
+          metrics[key].color,
+        );
+      }
+      const motorKeys = active.filter(isMotorMetric);
+      for (const motor of item.motors ?? [])
+        for (const key of motorKeys) {
+          drawSeries(
+            item.samples.map((sample) => ({
+              time: metricTimeMs(sample, key),
+              value: measurementValue(sample, key, motor, unit),
+            })),
+            metrics[key].color,
+          );
+        }
+    }
+  }, [active, series, unit]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className="live-canvas"
+      role="img"
+      aria-label="Live recording chart"
+    />
+  );
 }
 type TooltipProps = {
   active?: boolean;
@@ -204,7 +428,7 @@ function ChartTooltip({
     .map((row) => ({
       ...row,
       values: series.map((s) =>
-        interpolatedValue(s.samples, timeMs, row.metric, row.motor, unit),
+        interpolatedValue(s, timeMs, row.metric, row.motor, unit),
       ),
     }))
     .filter((row) => row.values.some((value) => value !== undefined));
@@ -311,15 +535,21 @@ export function MeasurementsChart({
   series,
   selected,
   unit,
+  live = false,
 }: {
   series: ChartSeries[];
   selected: Metric[];
   unit: LoadUnit;
+  live?: boolean;
 }) {
+  const renderedSeries = series.map((item) => ({
+    ...item,
+    _efficiency: efficiencySeries(item.samples),
+  }));
   const active = metricOrder.filter(
     (key) =>
       selected.includes(key) &&
-      (!isMotorMetric(key) || series.some((s) => s.motors?.length)),
+      (!isMotorMetric(key) || renderedSeries.some((s) => s.motors?.length)),
   );
   const motorMetrics = active.filter(isMotorMetric);
   const units = active.reduce<
@@ -333,7 +563,9 @@ export function MeasurementsChart({
   }, []);
   return (
     <div className="chart">
-      {series.some((s) => s.samples.length) ? (
+      {live && renderedSeries.some((s) => s.samples.length) ? (
+        <CanvasChart series={renderedSeries} selected={selected} unit={unit} />
+      ) : renderedSeries.some((s) => s.samples.length) ? (
         <ResponsiveContainer width="100%" height="100%">
           <LineChart margin={{ top: 12, right: 8, bottom: 4, left: 8 }}>
             <CartesianGrid
@@ -372,7 +604,7 @@ export function MeasurementsChart({
             <Tooltip
               content={
                 <ChartTooltip
-                  series={series}
+                  series={renderedSeries}
                   activeMetrics={active}
                   unit={unit}
                 />
@@ -381,26 +613,23 @@ export function MeasurementsChart({
               wrapperStyle={{ zIndex: 5, pointerEvents: "none" }}
               isAnimationActive={false}
             />
-            {series.flatMap((s, index) => {
-              const points = s.samples
-                .filter(
-                  (_, i, a) =>
-                    i % Math.max(1, Math.ceil(a.length / 1000)) === 0,
-                )
-                .map((q) => ({
-                  ...q,
-                  seconds: q.t / 1000,
-                  thrustG:
-                    q.thrustG === undefined
-                      ? undefined
-                      : q.thrustG * loadUnits[unit].factor,
-                  efficiency:
-                    q.thrustG !== undefined &&
-                    q.power !== undefined &&
-                    q.power > 0
-                      ? q.thrustG / q.power
-                      : undefined,
-                }));
+            {renderedSeries.flatMap((s, index) => {
+              const stride = Math.max(1, Math.ceil(s.samples.length / 1000));
+              const points = s.samples.flatMap((q, sampleIndex) =>
+                sampleIndex % stride
+                  ? []
+                  : [
+                      {
+                        ...q,
+                        seconds: q.t / 1000,
+                        thrustG:
+                          q.thrustG === undefined
+                            ? undefined
+                            : q.thrustG * loadUnits[unit].factor,
+                        efficiency: s._efficiency?.[sampleIndex],
+                      },
+                    ],
+              );
               const linePoints = (key: Metric) =>
                 points.map((point) => ({
                   ...point,

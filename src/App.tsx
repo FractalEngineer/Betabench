@@ -1,4 +1,5 @@
 import {
+  chartEfficiency,
   chartPattern,
   MeasurementsChart,
   MetricSelector,
@@ -62,8 +63,8 @@ const fmt = (v: number | undefined, d = 2) =>
   v === undefined || !Number.isFinite(v) ? "—" : v.toFixed(d);
 const LIVE_WINDOW_MS = 30000;
 const LIVE_LIMIT = 4000;
-// Recharts is the heaviest main-thread work. Match the active-run repaint
-// cadence to the 5 Hz live poll so motor-command watchdog messages have room.
+// Recharts is the heaviest main-thread work. Active recordings use a lightweight
+// canvas plot so 50 Hz USB polling is not blocked by chart repaints.
 const RUN_RENDER_INTERVAL_MS = 200;
 type CliLine = { kind: "in" | "out" | "error"; text: string };
 const CLI_LOG_LIMIT = 600;
@@ -696,12 +697,7 @@ export default function App() {
     activeMotors.some(
       (motor) => ((sample.escTelemetryRejected?.[motor] ?? 0) & 3) !== 0,
     );
-  const efficiency =
-    sample.thrustG !== undefined &&
-    sample.power !== undefined &&
-    sample.power > 0
-      ? sample.thrustG / sample.power
-      : undefined;
+  const efficiency = chartEfficiency(sample);
   const chartName =
     running || (held !== undefined && activeRun)
       ? identity?.simulated
@@ -1368,6 +1364,7 @@ export default function App() {
                   ]}
                   selected={selectedMetrics}
                   unit={loadUnit}
+                  live={running && held === undefined}
                 />
                 <div className="telemetry-footer">
                   <span>{status}</span>

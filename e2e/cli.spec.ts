@@ -31,10 +31,12 @@ test("the live plot runs, resets on a run and holds until resumed", async ({
   await page.getByLabel("Bench is secured and ready.").check();
   await page.getByRole("button", { name: /Run profile/ }).click();
   await expect(page.locator(".chart-state")).toHaveText("REC");
+  await expect(page.locator(".chart canvas.live-canvas")).toBeVisible();
   await expect(page.getByText("Profile complete", { exact: true })).toBeVisible(
     { timeout: 15000 },
   );
   await expect(page.locator(".chart-state")).toHaveText("HOLD");
+  await expect(page.locator(".chart .recharts-wrapper")).toBeVisible();
   await page.getByRole("button", { name: "Run the plot" }).click();
   await expect(page.locator(".chart-state")).toHaveText("LIVE");
 });
