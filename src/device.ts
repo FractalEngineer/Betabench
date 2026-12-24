@@ -18,7 +18,15 @@ import type {
   VoltageMeterSettings,
 } from "./types";
 
-type Job = {
+export type LinkFrame = { command: number; payload?: Uint8Array };
+export type LinkReply = {
+  command: number;
+  payload: Uint8Array;
+  error: boolean;
+  receivedAt: number;
+};
+type SingleJob = {
+  kind: "single";
   command: number;
   payload: Uint8Array;
   priority: number;
@@ -26,7 +34,23 @@ type Job = {
   reject: (e: Error) => void;
   timeoutMs: number;
 };
+type BatchJob = {
+  kind: "batch";
+  frames: LinkFrame[];
+  pending: Set<number>;
+  replies: Map<number, LinkReply>;
+  priority: number;
+  resolve: (v: LinkReply[]) => void;
+  reject: (e: Error) => void;
+  timeoutMs: number;
+};
+type Job = SingleJob | BatchJob;
 const SUPERSEDED = new Uint8Array();
+// A run logs up to 50 Hz. RPM and ESC temperature are polled at 10 Hz and the
+// arming guard once a second. All requests for one sample share a single USB
+// write, so an extra leg costs bytes rather than another round trip.
+const MOTOR_TELEMETRY_INTERVAL_MS = 100;
+const ARMING_CHECK_INTERVAL_MS = 1000;
 export class Unsupported extends Error {}
 export class SerialLink {
   private parser = new Parser();
@@ -65,8 +89,27 @@ export class SerialLink {
           continue;
         }
         for (const f of this.parser.feed(value!)) {
-          if (this.active?.command !== f.command) continue;
           const job = this.active;
+          if (!job) continue;
+          if (job.kind === "batch") {
+            if (!job.pending.has(f.command)) continue;
+            job.pending.delete(f.command);
+            job.replies.set(f.command, {
+              command: f.command,
+              payload: f.payload,
+              error: f.error,
+              receivedAt: performance.now(),
+            });
+            if (job.pending.size) continue;
+            clearTimeout(this.timer);
+            this.active = undefined;
+            job.resolve(
+              job.frames.map((entry) => job.replies.get(entry.command)!),
+            );
+            void this.pump();
+            continue;
+          }
+          if (job.command !== f.command) continue;
           clearTimeout(this.timer);
           this.active = undefined;
           if (f.error)
@@ -95,13 +138,54 @@ export class SerialLink {
         return;
       }
       if (command === MSP.SET_MOTOR) {
-        for (const job of this.queue.filter((j) => j.command === command))
+        for (const job of this.queue) {
+          if (job.kind !== "single" || job.command !== command) continue;
           job.resolve(SUPERSEDED);
-        this.queue = this.queue.filter((j) => j.command !== command);
+        }
+        this.queue = this.queue.filter(
+          (job) => job.kind !== "single" || job.command !== command,
+        );
       }
       this.queue.push({
+        kind: "single",
         command,
         payload,
+        priority,
+        resolve,
+        reject,
+        timeoutMs,
+      });
+      this.queue.sort((a, b) => b.priority - a.priority);
+      void this.pump();
+    });
+  }
+  // Sends several MSP requests in one USB write and collects their replies in
+  // any order. The F411/Windows serial path costs a fixed latency per write /
+  // reply cycle, so batching the sample legs turns three round trips into one.
+  batch(frames: LinkFrame[], priority = 0, timeoutMs = 300) {
+    return new Promise<LinkReply[]>((resolve, reject) => {
+      if (this.rawSink) {
+        reject(Error("The flight controller CLI is open; close it first"));
+        return;
+      }
+      if (this.closed || this.faulted) {
+        reject(Error("Serial port closed or failed; reconnect required"));
+        return;
+      }
+      if (!frames.length) {
+        resolve([]);
+        return;
+      }
+      const commands = new Set(frames.map((entry) => entry.command));
+      if (commands.size !== frames.length) {
+        reject(Error("Duplicate command in MSP batch"));
+        return;
+      }
+      this.queue.push({
+        kind: "batch",
+        frames,
+        pending: commands,
+        replies: new Map(),
         priority,
         resolve,
         reject,
@@ -116,14 +200,50 @@ export class SerialLink {
     const job = this.queue.shift();
     if (!job) return;
     this.active = job;
+    const label =
+      job.kind === "batch"
+        ? job.frames.map((entry) => entry.command).join(",")
+        : `${job.command}`;
     this.timer = setTimeout(
-      () => this.fail(Error(`MSP ${job.command} response timed out`)),
+      () => this.fail(Error(`MSP ${label} response timed out`)),
       job.timeoutMs,
     );
     try {
-      await this.writer!.write(frame(job.command, job.payload));
+      if (job.kind === "batch") {
+        const parts = job.frames.map((entry) =>
+          frame(entry.command, entry.payload),
+        );
+        const bytes = new Uint8Array(
+          parts.reduce((total, part) => total + part.length, 0),
+        );
+        let offset = 0;
+        for (const part of parts) {
+          bytes.set(part, offset);
+          offset += part.length;
+        }
+        await this.writer!.write(bytes);
+      } else {
+        await this.writer!.write(frame(job.command, job.payload));
+      }
     } catch (e) {
       this.fail(e instanceof Error ? e : Error(String(e)));
+    }
+  }
+  // Motor outputs are idempotent state updates, so the command stream does not
+  // need to wait for an acknowledgement. A 50 Hz command grid that awaited
+  // every reply occupied the single in-flight slot and starved telemetry
+  // requests. Writes stay in FIFO order with queued requests; replies are
+  // ignored by readLoop.
+  async send(command: number, payload: Uint8Array = new Uint8Array()) {
+    if (this.rawSink)
+      throw Error("The flight controller CLI is open; close it first");
+    if (this.closed || this.faulted)
+      throw Error("Serial port closed or failed; reconnect required");
+    try {
+      await this.writer!.write(frame(command, payload));
+    } catch (e) {
+      this.fail(e instanceof Error ? e : Error(String(e)));
+      throw e;
     }
   }
   private fail(error: Error) {
@@ -180,7 +300,9 @@ export class FlightController implements BenchDevice {
   calibration: Calibration = { offset: 0, countsPerGram: 0, saved: false };
   meterSettings: MeterSettings = {};
   private tared = false;
-  private telemetryCounter = 0;
+  private lastArmingCheckAt?: number;
+  private lastMotorTelemetryRequestAt?: number;
+  private lastMotorTelemetryAt?: number;
   private dshotTelemetryEnabled = false;
   private motorTelemetry?: EscTelemetryOutput;
   private escTelemetryConditioner = new EscTelemetryConditioner();
@@ -365,10 +487,9 @@ export class FlightController implements BenchDevice {
     const data = packed(values.length * 2, (v) =>
       values.forEach((n, i) => v.setUint16(i * 2, n, true)),
     );
-    const sent =
-      (await this.link.request(MSP.SET_MOTOR, data, 2)) !== SUPERSEDED;
-    if (sent) this.commandedOutputs = [...values];
-    return sent;
+    await this.link.send(MSP.SET_MOTOR, data);
+    this.commandedOutputs = [...values];
+    return true;
   }
   async stop() {
     const data = packed(this.identity.motorCount * 2, (v) => {
@@ -397,30 +518,54 @@ export class FlightController implements BenchDevice {
         throw Error("Stop all motors first");
   }
   async sample(): Promise<SampleMeasurement> {
-    const data = await this.link.request(MSP.BATTERY);
-    const batteryAt = performance.now();
-    if (++this.telemetryCounter % 5 === 0) {
-      const state = await this.link.request(MSP.STATUS);
-      if (view(state, 10).getUint32(6, true) & 1)
+    const requestedAt = performance.now();
+    const checkArming =
+      this.lastArmingCheckAt === undefined ||
+      requestedAt - this.lastArmingCheckAt >= ARMING_CHECK_INTERVAL_MS;
+    if (checkArming) this.lastArmingCheckAt = requestedAt;
+    const pollMotorTelemetry =
+      this.motorTelemetrySupported &&
+      (this.lastMotorTelemetryRequestAt === undefined ||
+        requestedAt - this.lastMotorTelemetryRequestAt >=
+          MOTOR_TELEMETRY_INTERVAL_MS);
+    if (pollMotorTelemetry) this.lastMotorTelemetryRequestAt = requestedAt;
+    const frames: LinkFrame[] = [{ command: MSP.BATTERY }];
+    if (checkArming) frames.push({ command: MSP.STATUS });
+    if (pollMotorTelemetry) frames.push({ command: MSP.MOTOR_TELEMETRY });
+    if (this.identity.hx711) frames.push({ command: MSP.HX_SAMPLE });
+    const replies = await this.link.batch(frames);
+    const byCommand = new Map(replies.map((reply) => [reply.command, reply]));
+    const battery = byCommand.get(MSP.BATTERY)!;
+    if (battery.error) throw Error(`FC rejected MSP ${MSP.BATTERY}`);
+    const batteryAt = battery.receivedAt;
+    const status = byCommand.get(MSP.STATUS);
+    if (status) {
+      if (status.error) throw Error(`FC rejected MSP ${MSP.STATUS}`);
+      if (view(status.payload, 10).getUint32(6, true) & 1)
         throw Error("FC armed during motor test");
     }
-    // RPM and ESC temperature should track the logger cadence rather than
-    // repeating the last five-sample-old value.
-    const motorTelemetryAt = await this.optionalMotorTelemetry();
+    const motorTelemetry = byCommand.get(MSP.MOTOR_TELEMETRY);
+    if (motorTelemetry) this.applyMotorTelemetry(motorTelemetry);
     const { voltage, current } = decodeBatteryState(
-      data,
+      battery.payload,
       this.identity.voltageSource,
       this.identity.currentSource,
     );
     let hx: ReturnType<typeof decodeHxSample> | Record<string, never> = {};
     let hxResponseAt: number | undefined;
-    if (this.identity.hx711) {
-      const payload = await this.link.request(MSP.HX_SAMPLE);
-      hxResponseAt = performance.now();
-      hx = decodeHxSample(payload, this.calibration);
+    const hxReply = byCommand.get(MSP.HX_SAMPLE);
+    if (hxReply) {
+      if (hxReply.error)
+        throw new Unsupported(`FC rejected MSP ${MSP.HX_SAMPLE}`);
+      hxResponseAt = hxReply.receivedAt;
+      hx = decodeHxSample(hxReply.payload, this.calibration);
     }
     const now = performance.now();
     const hxAgeMs = "hxAgeMs" in hx ? hx.hxAgeMs : undefined;
+    const motorTelemetryAge =
+      this.lastMotorTelemetryAt === undefined
+        ? undefined
+        : now - this.lastMotorTelemetryAt;
     return {
       voltage,
       current,
@@ -433,8 +578,7 @@ export class FlightController implements BenchDevice {
       ...hx,
       sourceAgeMs: {
         battery: now - batteryAt,
-        motorTelemetry:
-          motorTelemetryAt === undefined ? undefined : now - motorTelemetryAt,
+        motorTelemetry: motorTelemetryAge,
         hx:
           hxAgeMs === undefined ||
           hxAgeMs === 0xffffffff ||
@@ -460,41 +604,37 @@ export class FlightController implements BenchDevice {
       if (!(e instanceof Unsupported)) throw e;
     }
   }
-  private async optionalMotorTelemetry() {
-    if (!this.motorTelemetrySupported) return;
-    try {
-      const data = await this.link.request(MSP.MOTOR_TELEMETRY);
-      const receivedAt = performance.now();
-      const n = data[0];
-      if (n !== this.identity.motorCount || data.length !== 1 + n * 13) {
-        this.motorTelemetry = this.escTelemetryConditioner.hold(
-          this.identity.motorCount,
-          ESC_TELEMETRY_FRAME_INVALID,
-        );
-        return receivedAt;
-      }
-      const v = view(data, 1 + n * 13);
-      const readings: EscTelemetryReading[] = [];
-      for (let i = 0; i < n; i++) {
-        const record = 1 + i * 13;
-        readings.push({
-          rpm: v.getUint32(record, true),
-          invalidPct: v.getUint16(record + 4, true),
-          temperature: data[record + 6],
-        });
-      }
-      this.motorTelemetry = this.escTelemetryConditioner.update(
-        readings,
-        this.commandedOutputs,
-        receivedAt,
-      );
-      return receivedAt;
-    } catch (e) {
-      if (e instanceof Unsupported) {
-        this.motorTelemetrySupported = false;
-        this.identity.motorTelemetrySupported = false;
-      } else throw e;
+  private applyMotorTelemetry(reply: LinkReply) {
+    if (reply.error) {
+      this.motorTelemetrySupported = false;
+      this.identity.motorTelemetrySupported = false;
+      return;
     }
+    this.lastMotorTelemetryAt = reply.receivedAt;
+    const data = reply.payload;
+    const n = data[0];
+    if (n !== this.identity.motorCount || data.length !== 1 + n * 13) {
+      this.motorTelemetry = this.escTelemetryConditioner.hold(
+        this.identity.motorCount,
+        ESC_TELEMETRY_FRAME_INVALID,
+      );
+      return;
+    }
+    const v = view(data, 1 + n * 13);
+    const readings: EscTelemetryReading[] = [];
+    for (let i = 0; i < n; i++) {
+      const record = 1 + i * 13;
+      readings.push({
+        rpm: v.getUint32(record, true),
+        invalidPct: v.getUint16(record + 4, true),
+        temperature: data[record + 6],
+      });
+    }
+    this.motorTelemetry = this.escTelemetryConditioner.update(
+      readings,
+      this.commandedOutputs,
+      reply.receivedAt,
+    );
   }
 
   private async capture() {

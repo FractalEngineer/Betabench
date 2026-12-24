@@ -6,6 +6,7 @@ import {
   Simulator,
   Unsupported,
   decodeBatteryState,
+  type LinkFrame,
 } from "../src/device";
 import { MSP, frame, packed } from "../src/protocol";
 function fakePort() {
@@ -13,9 +14,9 @@ function fakePort() {
   const writes: Uint8Array[] = [];
   return {
     writes,
-    receive(command: number, payload = new Uint8Array()) {
+    receive(command: number, payload = new Uint8Array(), error = false) {
       const b = frame(command, payload);
-      b[2] = 62;
+      b[2] = error ? 33 : 62;
       input.enqueue(b);
     },
     port: {
@@ -34,7 +35,10 @@ function fakePort() {
     } as unknown as SerialPort,
   };
 }
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 describe("serial scheduling and faults", () => {
   it("prioritizes Stop over queued motor values and ignores unrelated responses", async () => {
     const mock = fakePort();
@@ -65,6 +69,51 @@ describe("serial scheduling and faults", () => {
     await expect(link.request(MSP.BATTERY)).rejects.toThrow(
       "reconnect required",
     );
+    await link.close();
+  });
+  it("writes motor commands without waiting for or matching their replies", async () => {
+    const mock = fakePort();
+    const link = new SerialLink(mock.port);
+    await link.open();
+    const battery = link.request(MSP.BATTERY);
+    await link.send(MSP.SET_MOTOR, new Uint8Array([232, 3]));
+    expect(mock.writes).toHaveLength(2);
+    mock.receive(MSP.SET_MOTOR);
+    let settled = false;
+    void battery.then(() => (settled = true));
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    mock.receive(MSP.BATTERY, new Uint8Array([7]));
+    expect([...(await battery)]).toEqual([7]);
+    await link.close();
+  });
+  it("batches multiple requests into one write and matches replies by command", async () => {
+    const mock = fakePort();
+    const link = new SerialLink(mock.port);
+    await link.open();
+    const pending = link.batch([
+      { command: MSP.BATTERY },
+      { command: MSP.HX_SAMPLE },
+    ]);
+    await Promise.resolve();
+    expect(mock.writes).toHaveLength(1);
+    expect(mock.writes[0]).toHaveLength(
+      frame(MSP.BATTERY).length + frame(MSP.HX_SAMPLE).length,
+    );
+    mock.receive(MSP.SET_MOTOR);
+    mock.receive(MSP.HX_SAMPLE, new Uint8Array([3]));
+    mock.receive(MSP.BATTERY, new Uint8Array([9]));
+    const replies = await pending;
+    expect(replies.map((reply) => reply.command)).toEqual([
+      MSP.BATTERY,
+      MSP.HX_SAMPLE,
+    ]);
+    expect([...replies[0].payload]).toEqual([9]);
+    expect([...replies[1].payload]).toEqual([3]);
+    const failed = link.batch([{ command: MSP.MOTOR_TELEMETRY }]);
+    await Promise.resolve();
+    mock.receive(MSP.MOTOR_TELEMETRY, new Uint8Array(), true);
+    expect((await failed)[0].error).toBe(true);
     await link.close();
   });
 });
@@ -99,9 +148,20 @@ describe("stock capability discovery", () => {
         return responses[command] ?? new Uint8Array();
       },
     );
+    const send = vi.fn(async (_command: number, _payload: Uint8Array) => {});
+    const batch = vi.fn(async (frames: LinkFrame[]) =>
+      frames.map(({ command }) => ({
+        command,
+        payload: responses[command] ?? new Uint8Array(),
+        error: false,
+        receivedAt: performance.now(),
+      })),
+    );
     return {
-      d: new FlightController({ request } as unknown as SerialLink),
+      d: new FlightController({ request, send, batch } as unknown as SerialLink),
       request,
+      send,
+      batch,
     };
   }
   it("reads protocol from ADVANCED_CONFIG, telemetry flags from MOTOR_CONFIG", async () => {
@@ -163,12 +223,14 @@ describe("stock capability discovery", () => {
       offset: 100,
     });
   });
-  it("reads per-motor ESC telemetry with mechanical RPM", async () => {
+  it("polls per-motor ESC telemetry at 10 Hz while logging at 20 Hz", async () => {
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
     const motorConfig = new Uint8Array(10);
     motorConfig[6] = 4;
     motorConfig[7] = 14;
     motorConfig[8] = 1;
-    const { d, request } = controller({
+    const { d, request, batch } = controller({
       [MSP.MOTOR_CONFIG]: motorConfig,
       [MSP.BATTERY]: new Uint8Array(11),
       [MSP.STATUS]: new Uint8Array(10),
@@ -186,36 +248,52 @@ describe("stock capability discovery", () => {
     expect(edt![2]).toBe(2);
     expect(edt![3]).toBe(500);
     request.mockClear();
+    batch.mockClear();
     let telemetryReads = 0;
-    request.mockImplementation(async (command: number) => {
-      if (command === MSP.MOTOR_TELEMETRY) {
-        telemetryReads++;
-        return packed(1 + 4 * 13, (v) => {
-          v.setUint8(0, 4);
-          for (let i = 0; i < 4; i++) {
-            v.setUint32(1 + i * 13, telemetryReads * 1000 * (i + 1), true);
-            v.setUint8(7 + i * 13, 40 + i + telemetryReads);
-          }
-        });
-      }
-      if (command === MSP.BATTERY) return new Uint8Array(11);
-      if (command === MSP.STATUS) return new Uint8Array(10);
-      return new Uint8Array();
-    });
+    batch.mockImplementation(async (frames: LinkFrame[]) =>
+      frames.map(({ command }) => {
+        if (command === MSP.MOTOR_TELEMETRY) {
+          telemetryReads++;
+          return {
+            command,
+            receivedAt: clock,
+            error: false,
+            payload: packed(1 + 4 * 13, (v) => {
+              v.setUint8(0, 4);
+              for (let i = 0; i < 4; i++) {
+                v.setUint32(1 + i * 13, telemetryReads * 1000 * (i + 1), true);
+                v.setUint8(7 + i * 13, 40 + i + telemetryReads);
+              }
+            }),
+          };
+        }
+        const payload =
+          command === MSP.BATTERY
+            ? new Uint8Array(11)
+            : command === MSP.STATUS
+              ? new Uint8Array(10)
+              : new Uint8Array();
+        return { command, receivedAt: clock, error: false, payload };
+      }),
+    );
     const samples = [];
-    for (let i = 0; i < 5; i++) samples.push(await d.sample());
+    for (const time of [0, 50, 100, 150, 200]) {
+      clock = time;
+      samples.push(await d.sample());
+    }
     expect(samples.map((sample) => sample.rpm![0])).toEqual([
-      1000, 2000, 3000, 4000, 5000,
+      1000, 1000, 2000, 2000, 3000,
     ]);
-    expect(samples.at(-1)!.escTemperature![0]).toBe(45);
+    expect(samples.at(-1)!.escTemperature![0]).toBe(43);
     expect(samples.at(-1)!.escTelemetryInvalidPct).toEqual([0, 0, 0, 0]);
     expect(samples.at(-1)!.escTelemetryRejected).toEqual([0, 0, 0, 0]);
-    expect(
-      request.mock.calls.filter(([c]) => c === MSP.MOTOR_TELEMETRY),
-    ).toHaveLength(5);
-    expect(request.mock.calls.filter(([c]) => c === MSP.STATUS)).toHaveLength(
-      1,
+    expect(samples[1].sourceAgeMs?.motorTelemetry).toBe(50);
+    const requested = batch.mock.calls.flatMap(([frames]) =>
+      frames.map((entry) => entry.command),
     );
+    expect(requested.filter((c) => c === MSP.MOTOR_TELEMETRY)).toHaveLength(3);
+    expect(requested.filter((c) => c === MSP.STATUS)).toHaveLength(1);
+    expect(requested.filter((c) => c === MSP.BATTERY)).toHaveLength(5);
   });
   it("reports how old each serialized source is when a sample completes", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
@@ -237,7 +315,7 @@ describe("stock capability discovery", () => {
       v.setUint32(9, 5, true);
       v.setUint32(13, 1000, true);
     });
-    const { d, request } = controller({
+    const { d, batch } = controller({
       [MSP.MOTOR_CONFIG]: motorConfig,
       [MSP.MOTOR_TELEMETRY]: telemetry,
       [MSP.HX_SAMPLE]: hx,
@@ -245,23 +323,45 @@ describe("stock capability discovery", () => {
       [MSP.STATUS]: new Uint8Array(10),
     });
     await d.discover();
-    request.mockImplementation(async (command: number) => {
+    batch.mockImplementation(async (frames: LinkFrame[]) => {
       const wait = (ms: number) =>
         new Promise((resolve) => setTimeout(resolve, ms));
-      if (command === MSP.BATTERY) {
-        await wait(10);
-        return new Uint8Array(11);
+      const replies = [];
+      for (const { command } of frames) {
+        if (command === MSP.BATTERY) {
+          await wait(10);
+          replies.push({
+            command,
+            payload: new Uint8Array(11),
+            error: false,
+            receivedAt: performance.now(),
+          });
+        } else if (command === MSP.MOTOR_TELEMETRY) {
+          await wait(5);
+          replies.push({
+            command,
+            payload: telemetry,
+            error: false,
+            receivedAt: performance.now(),
+          });
+        } else if (command === MSP.HX_SAMPLE) {
+          await wait(15);
+          replies.push({
+            command,
+            payload: hx,
+            error: false,
+            receivedAt: performance.now(),
+          });
+        } else {
+          replies.push({
+            command,
+            payload: new Uint8Array(10),
+            error: false,
+            receivedAt: performance.now(),
+          });
+        }
       }
-      if (command === MSP.MOTOR_TELEMETRY) {
-        await wait(5);
-        return telemetry;
-      }
-      if (command === MSP.HX_SAMPLE) {
-        await wait(15);
-        return hx;
-      }
-      if (command === MSP.STATUS) return new Uint8Array(10);
-      return new Uint8Array();
+      return replies;
     });
     const pending = d.sample();
     await vi.runAllTimersAsync();
@@ -273,6 +373,8 @@ describe("stock capability discovery", () => {
     });
   });
   it("keeps the last good ESC readings when an optional payload is malformed", async () => {
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
     const motorConfig = new Uint8Array(10);
     motorConfig[6] = 4;
     motorConfig[7] = 14;
@@ -285,21 +387,30 @@ describe("stock capability discovery", () => {
         v.setUint8(7 + i * 13, 60 + i);
       }
     });
-    const { d, request } = controller({
+    const { d, batch } = controller({
       [MSP.MOTOR_CONFIG]: motorConfig,
       [MSP.BATTERY]: new Uint8Array(11),
       [MSP.STATUS]: new Uint8Array(10),
       [MSP.MOTOR_TELEMETRY]: telemetry,
     });
     await d.discover();
-    request.mockImplementation(async (command: number) => {
-      if (command === MSP.MOTOR_TELEMETRY)
-        return malformed ? new Uint8Array([4, 0]) : telemetry;
-      if (command === MSP.BATTERY) return new Uint8Array(11);
-      if (command === MSP.STATUS) return new Uint8Array(10);
-      return new Uint8Array();
-    });
+    batch.mockImplementation(async (frames: LinkFrame[]) =>
+      frames.map(({ command }) => ({
+        command,
+        receivedAt: clock,
+        error: false,
+        payload:
+          command === MSP.MOTOR_TELEMETRY
+            ? malformed
+              ? new Uint8Array([4, 0])
+              : telemetry
+            : command === MSP.BATTERY
+              ? new Uint8Array(11)
+              : new Uint8Array(10),
+      })),
+    );
     await expect(d.sample()).resolves.toBeDefined();
+    clock += 200;
     malformed = true;
     const held = await d.sample();
     expect(held.escTelemetryRejected).toEqual([8, 8, 8, 8]);
@@ -327,6 +438,19 @@ describe("stock capability discovery", () => {
     expect(
       request.mock.calls.some(([command]) => command === MSP.SET_MOTOR),
     ).toBe(false);
+  });
+  it("sends motor outputs without awaiting an MSP reply", async () => {
+    const { d, request, send } = controller();
+    await d.discover();
+    request.mockClear();
+    await expect(d.motors([1100, 1000, 1000, 1000])).resolves.toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toBe(MSP.SET_MOTOR);
+    expect([...send.mock.calls[0][1]]).toEqual([
+      76, 4, 232, 3, 232, 3, 232, 3,
+    ]);
+    expect(request.mock.calls.some(([command]) => command === MSP.SET_MOTOR))
+      .toBe(false);
   });
   it.each([17, 18])(
     "uses %i-byte HX711 reads for browser tare, signed calibration and UID persistence",
