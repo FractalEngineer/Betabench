@@ -560,6 +560,17 @@ main {
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
+.log-rate-value {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
+}
+.log-rate-value small {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 .log-rate-control input[type="range"] {
   width: 100%;
   padding: 0;

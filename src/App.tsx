@@ -53,7 +53,7 @@ import { store, download, csv, exportFilename, validateRun } from "./storage";
 import { ProfileEditor } from "./ProfileEditor";
 import { ComboBox } from "./ComboBox";
 import { summarizeRun } from "./summary";
-import { sampleAcquiredMs } from "./timing";
+import { expectedSampleCount, sampleAcquiredMs } from "./timing";
 
 const ResourceSetup = lazy(() =>
   import("./ResourceSetup").then((m) => ({ default: m.ResourceSetup })),
@@ -659,6 +659,7 @@ export default function App() {
   }
   const samples = activeRun?.samples ?? [];
   const elapsed = samples.at(-1)?.t ?? 0;
+  const estimatedSamples = expectedSampleCount(profile, logRateHz);
   // The graph follows live telemetry until a run resets it, then holds the
   // recorded sequence until the user resumes.
   const chartSamples = held ?? (running && samples.length > 0 ? samples : live);
@@ -1106,7 +1107,12 @@ export default function App() {
                   <label className="log-rate-control">
                     <span>
                       Log rate
-                      <output>{logRateHz} Hz</output>
+                      <span className="log-rate-value">
+                        <output>{logRateHz} Hz</output>
+                        <small data-testid="log-sample-count">
+                          {estimatedSamples.toLocaleString()} samples
+                        </small>
+                      </span>
                     </span>
                     <input
                       type="range"

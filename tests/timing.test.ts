@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { achievedSampleRateHz, sampleAcquiredMs } from "../src/timing";
+import {
+  achievedSampleRateHz,
+  expectedSampleCount,
+  sampleAcquiredMs,
+} from "../src/timing";
+import { presets } from "../src/profiles";
 import type { Sample } from "../src/types";
 
 const sample = (t: number, extra: Partial<Sample> = {}): Sample => ({
@@ -27,5 +32,23 @@ describe("log timing", () => {
     const legacy = [0, 240, 480].map((t) => sample(t, { latencyMs: 60 }));
     expect(achievedSampleRateHz(legacy)).toBeCloseTo(1000 / 240);
     expect(achievedSampleRateHz([sample(0), sample(0)])).toBeUndefined();
+  });
+  it("estimates grid samples plus off-grid profile boundaries", () => {
+    expect(expectedSampleCount(presets[0], 20)).toBe(560);
+    expect(expectedSampleCount(presets[0], 50)).toBe(1400);
+    expect(expectedSampleCount(presets[1], 50)).toBe(600);
+    const offGrid = {
+      ...presets[1],
+      id: "off-grid",
+      points: [
+        { id: "a", timeMs: 0, throttle: 0 },
+        { id: "b", timeMs: 130, throttle: 50 },
+        { id: "c", timeMs: 270, throttle: 50 },
+        { id: "d", timeMs: 430, throttle: 0 },
+        { id: "e", timeMs: 500, throttle: 0 },
+      ],
+    };
+    expect(expectedSampleCount(offGrid, 20)).toBe(13);
+    expect(expectedSampleCount(offGrid, 50)).toBe(28);
   });
 });

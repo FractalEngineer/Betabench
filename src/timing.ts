@@ -1,4 +1,5 @@
-import type { Sample } from "./types";
+import { duration } from "./profiles";
+import type { Profile, Sample } from "./types";
 
 // `t` is the scheduled logical slot. The measurement finishes `latencyMs`
 // later on the same run clock, or `acquiredTimeMs` when recorded explicitly.
@@ -17,3 +18,17 @@ export function achievedSampleRateHz(samples: Sample[]) {
   return Number.isFinite(rate) ? rate : undefined;
 }
 
+export function expectedSampleCount(profile: Profile, sampleRateHz: number) {
+  if (!(sampleRateHz > 0)) return 0;
+  const end = duration(profile);
+  if (!(end > 0)) return 0;
+  const interval = 1000 / sampleRateHz;
+  const gridCount = Math.ceil((end * sampleRateHz) / 1000 - 1e-9);
+  const boundaries = [...new Set(profile.points.map((point) => point.timeMs))]
+    .filter((timeMs) => timeMs < end)
+    .filter((timeMs) => {
+      const ratio = timeMs / interval;
+      return Math.abs(ratio - Math.round(ratio)) > 1e-6;
+    });
+  return gridCount + boundaries.length;
+}

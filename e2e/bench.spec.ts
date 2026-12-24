@@ -19,7 +19,9 @@ test("simulator, profile editing, run, history, calibration and exports", async 
     "rgb(255, 87, 87)",
   );
   const logRate = page.getByLabel("Log rate", { exact: true });
+  const sampleCount = page.getByTestId("log-sample-count");
   await expect(logRate).toHaveValue("20");
+  await expect(sampleCount).toHaveText("560 samples");
   await expect(logRate).toHaveAttribute("min", "10");
   await expect(logRate).toHaveAttribute("max", "50");
   await expect(logRate).toHaveAttribute("step", "5");
@@ -33,12 +35,19 @@ test("simulator, profile editing, run, history, calibration and exports", async 
   await logRate.focus();
   await logRate.press("End");
   await expect(logRate).toHaveValue("50");
+  await expect(sampleCount).toHaveText("1,400 samples");
+  await logRate.press("Home");
+  await logRate.press("ArrowRight");
+  await logRate.press("ArrowRight");
+  await expect(logRate).toHaveValue("20");
+  await expect(sampleCount).toHaveText("560 samples");
   await page
     .getByRole("combobox", { name: "Throttle profile", exact: true })
     .click();
   await page
     .getByRole("option", { name: "0 → 100 → 0 sweep", exact: true })
     .click();
+  await expect(sampleCount).toHaveText("240 samples");
   await page.getByLabel("Point 2 time").fill("0.5");
   await page.getByLabel("Point 3 time").fill("1");
   await page
