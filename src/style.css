@@ -1215,6 +1215,18 @@ pre {
   text-align: left;
   padding-left: 0;
 }
+.tooltip-metric-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tooltip-metric-key {
+  display: inline-block;
+  width: 14px;
+  height: 2px;
+  flex: 0 0 auto;
+  border-radius: 1px;
+}
 .tooltip-table td strong {
   display: block;
   font-weight: 500;

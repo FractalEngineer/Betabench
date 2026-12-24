@@ -7,7 +7,11 @@ import {
   Tooltip,
   XAxis,
   YAxis,
+  useActiveTooltipLabel,
+  useXAxisScale,
+  useYAxisScale,
 } from "recharts";
+import type { MouseHandlerDataParam } from "recharts";
 import type { Sample } from "./types";
 import { loadUnits, type LoadUnit } from "./calibration";
 export const metrics = {
@@ -392,6 +396,123 @@ function CanvasChart({
     />
   );
 }
+type ChartCursorProps = {
+  points?: Array<{ x: number; y: number }>;
+  left?: number;
+  width?: number;
+  pointerYRef?: { current: number | undefined };
+  series?: ChartSeries[];
+  active?: Metric[];
+  unit?: LoadUnit;
+};
+function ActiveSampleDot({
+  x,
+  yAxisId,
+  value,
+  color,
+}: {
+  x: number;
+  yAxisId: Metric;
+  value: number | undefined;
+  color: string;
+}) {
+  const yScale = useYAxisScale(yAxisId);
+  if (value === undefined || !yScale) return null;
+  const y = yScale(value);
+  if (y === undefined) return null;
+  return (
+    <circle
+      cx={x}
+      cy={y}
+      r={3}
+      fill={color}
+      stroke="#fff"
+      strokeWidth={1.5}
+      pointerEvents="none"
+    />
+  );
+}
+function ChartCursor({
+  points,
+  left,
+  width,
+  pointerYRef,
+  series = [],
+  active = [],
+  unit = "g",
+}: ChartCursorProps) {
+  const pointerY = pointerYRef?.current;
+  const activeLabel = useActiveTooltipLabel();
+  const xScale = useXAxisScale();
+  const activeSeconds = Number(activeLabel);
+  const activeX =
+    Number.isFinite(activeSeconds) && xScale
+      ? xScale(activeSeconds)
+      : undefined;
+  if (!points?.length || left === undefined || width === undefined) return null;
+  const start = points[0];
+  const end = points[points.length - 1];
+  const timeMs = activeSeconds * 1000;
+  return (
+    <g className="chart-crosshair" aria-hidden="true">
+      <line
+        x1={start.x}
+        y1={start.y}
+        x2={end.x}
+        y2={end.y}
+        stroke="var(--muted)"
+        strokeWidth={1}
+        strokeDasharray="3 3"
+        pointerEvents="none"
+      />
+      {pointerY !== undefined && (
+        <line
+          x1={left}
+          y1={pointerY}
+          x2={left + width}
+          y2={pointerY}
+          stroke="var(--muted)"
+          strokeWidth={1}
+          strokeDasharray="3 3"
+          pointerEvents="none"
+        />
+      )}
+      {activeX !== undefined &&
+        series.flatMap((s) =>
+          active.flatMap((key) => {
+            if (isMotorMetric(key)) {
+              return (s.motors ?? []).flatMap((motor) => {
+                const value = interpolatedValue(s, timeMs, key, motor, unit);
+                return value === undefined
+                  ? []
+                  : [
+                      <ActiveSampleDot
+                        key={`${s.id}-${key}-${motor}`}
+                        x={activeX}
+                        yAxisId={key}
+                        value={value}
+                        color={metrics[key].color}
+                      />,
+                    ];
+              });
+            }
+            const value = interpolatedValue(s, timeMs, key, undefined, unit);
+            return value === undefined
+              ? []
+              : [
+                  <ActiveSampleDot
+                    key={`${s.id}-${key}`}
+                    x={activeX}
+                    yAxisId={key}
+                    value={value}
+                    color={metrics[key].color}
+                  />,
+                ];
+          }),
+        )}
+    </g>
+  );
+}
 type TooltipProps = {
   active?: boolean;
   label?: string | number;
@@ -489,8 +610,17 @@ function ChartTooltip({
             return (
               <tr key={`${metric}-${motor ?? ""}`}>
                 <th>
-                  {metrics[metric].label}
-                  {motorLabel} ({metricUnit(metric, unit)})
+                  <span className="tooltip-metric-label">
+                    <span
+                      className="tooltip-metric-key"
+                      style={{ backgroundColor: metrics[metric].color }}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {metrics[metric].label}
+                      {motorLabel} ({metricUnit(metric, unit)})
+                    </span>
+                  </span>
                 </th>
                 {values.map((value, index) => {
                   const delta =
@@ -542,6 +672,7 @@ export function MeasurementsChart({
   unit: LoadUnit;
   live?: boolean;
 }) {
+  const pointerYRef = useRef<number | undefined>(undefined);
   const renderedSeries = series.map((item) => ({
     ...item,
     _efficiency: efficiencySeries(item.samples),
@@ -561,13 +692,24 @@ export function MeasurementsChart({
     } else result.push({ kind: "metric", key });
     return result;
   }, []);
+  const trackPointer = (state: MouseHandlerDataParam) => {
+    const y = state.isTooltipActive ? state.activeCoordinate?.y : undefined;
+    pointerYRef.current =
+      typeof y === "number" && Number.isFinite(y) ? y : undefined;
+  };
   return (
     <div className="chart">
       {live && renderedSeries.some((s) => s.samples.length) ? (
         <CanvasChart series={renderedSeries} selected={selected} unit={unit} />
       ) : renderedSeries.some((s) => s.samples.length) ? (
         <ResponsiveContainer width="100%" height="100%">
-          <LineChart margin={{ top: 12, right: 8, bottom: 4, left: 8 }}>
+          <LineChart
+            margin={{ top: 12, right: 8, bottom: 4, left: 8 }}
+            onMouseMove={trackPointer}
+            onMouseLeave={() => {
+              pointerYRef.current = undefined;
+            }}
+          >
             <CartesianGrid
               stroke="var(--border)"
               strokeDasharray="3 4"
@@ -609,7 +751,14 @@ export function MeasurementsChart({
                   unit={unit}
                 />
               }
-              cursor={{ stroke: "var(--muted)", strokeDasharray: "3 3" }}
+              cursor={
+                <ChartCursor
+                  pointerYRef={pointerYRef}
+                  series={renderedSeries}
+                  active={active}
+                  unit={unit}
+                />
+              }
               wrapperStyle={{ zIndex: 5, pointerEvents: "none" }}
               isAnimationActive={false}
             />
@@ -649,6 +798,7 @@ export function MeasurementsChart({
                       stroke={metrics[key].color}
                       strokeDasharray={strokeDasharray}
                       dot={false}
+                      activeDot={false}
                       strokeWidth={1.8}
                       isAnimationActive={false}
                       connectNulls={false}
@@ -676,6 +826,7 @@ export function MeasurementsChart({
                         stroke={metrics[key].color}
                         strokeDasharray={strokeDasharray}
                         dot={false}
+                        activeDot={false}
                         strokeWidth={1.8}
                         isAnimationActive={false}
                         connectNulls={false}
