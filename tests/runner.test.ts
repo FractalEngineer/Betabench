@@ -34,13 +34,21 @@ describe("run lifecycle", () => {
       [0],
       "",
       () => {},
-      50,
+      20,
     );
-    expect(r.run.sampleRateHz).toBe(50);
+    expect(r.run.sampleRateHz).toBe(20);
+    expect(
+      new RunController(new Simulator(), presets[0], [0], "", () => {}, 15).run
+        .sampleRateHz,
+    ).toBe(15);
     expect(
       new RunController(new Simulator(), presets[0], [0], "", () => {}, 1).run
         .sampleRateHz,
     ).toBe(10);
+    expect(
+      new RunController(new Simulator(), presets[0], [0], "", () => {}, 50).run
+        .sampleRateHz,
+    ).toBe(50);
     expect(
       new RunController(new Simulator(), presets[0], [0], "", () => {}, 100).run
         .sampleRateHz,
@@ -74,9 +82,10 @@ describe("run lifecycle", () => {
 
   it.each([
     [50, 0, 0],
-    [50, 67, 333],
-    [20, 15, 712],
-    [30, 0, 101],
+    [20, 0, 0],
+    [20, 67, 333],
+    [15, 15, 712],
+    [10, 0, 101],
     [10, 93, 444],
   ])(
     "keeps one playback origin at %i Hz with %i ms reads and %i ms preflight",
@@ -107,10 +116,48 @@ describe("run lifecycle", () => {
       expect(motors.mock.calls[950][0][0]).toBe(
         evaluate(presets[0], 19000).output,
       );
-      if (rate === 50 && !latency)
-        expect(samples[950]).toMatchObject({ t: 19000, throttle: 50 });
+      for (const s of samples) {
+        expect(s.acquiredTimeMs).toBeCloseTo(s.t + s.latencyMs!);
+      }
+      if (rate === 20 && !latency) {
+        const onGrid = samples.find((s) => s.t === 19000);
+        expect(onGrid).toMatchObject({ t: 19000, throttle: 50 });
+      }
     },
   );
+  it("records actual acquisition time and achieved rate at the 20 Hz target", async () => {
+    const { r } = await playback(20, 45, 0, presets[1]);
+    await vi.advanceTimersByTimeAsync(12500);
+    expect(r.run.state).toBe("complete");
+    expect(r.run.samples[0]).toMatchObject({
+      t: 0,
+      acquiredTimeMs: 45,
+      latencyMs: 45,
+    });
+    expect(r.run.achievedSampleRateHz).toBeCloseTo(20, 2);
+  });
+  it("reports a lower achieved rate when reads miss the log grid", async () => {
+    const { r } = await playback(20, 80, 0, presets[1]);
+    await vi.advanceTimersByTimeAsync(12500);
+    expect(r.run.state).toBe("complete");
+    expect(r.run.sampleRateHz).toBe(20);
+    expect(r.run.achievedSampleRateHz).toBeCloseTo(10, 2);
+  });
+  it("keeps the next slot when a sample overruns by less than half a period", async () => {
+    const { r } = await playback(20, 55, 0, presets[1]);
+    await vi.advanceTimersByTimeAsync(12500);
+    expect(r.run.state).toBe("complete");
+    expect(r.run.achievedSampleRateHz).toBeCloseTo(16.7, 1);
+    expect(
+      r.run.samples.some(
+        (sample) => sample.t === 50 && sample.latencyMs! >= 60,
+      ),
+    ).toBe(true);
+    for (const [i, s] of r.run.samples.entries()) {
+      expect(s.t).toBeGreaterThan(i ? r.run.samples[i - 1].t : -1);
+      expect(s.acquiredTimeMs).toBeCloseTo(s.t + s.latencyMs!);
+    }
+  });
   it("logs and commands every profile point at its exact logical time", async () => {
     const profile = {
       ...presets[1],

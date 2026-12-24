@@ -55,7 +55,7 @@ test("simulator, profile editing, run, history, calibration and exports", async 
   expect((await download).suggestedFilename()).toMatch(/\.csv$/);
   await page.getByRole("button", { name: "Run history" }).click();
   await expect(page.getByText("complete", { exact: true })).toBeVisible();
-  await expect(page.getByText(/50 Hz/)).toBeVisible();
+  await expect(page.getByText(/Hz achieved/)).toBeVisible();
   await page.getByRole("checkbox", { name: /Overlay/ }).check();
   await expect(page.getByText("Run comparison")).toBeVisible();
   await page.reload();

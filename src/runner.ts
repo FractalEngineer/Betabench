@@ -1,7 +1,10 @@
 import type { BenchDevice, Profile, Run, Sample } from "./types";
 import { duration, evaluate, validateProfile } from "./profiles";
 import { store } from "./storage";
+import { achievedSampleRateHz } from "./timing";
 const COMMAND_INTERVAL_MS = 20;
+const MIN_LOG_RATE_HZ = 10;
+const MAX_LOG_RATE_HZ = 50;
 const SCHEDULE_EPSILON_MS = 1e-6;
 type CommandState = {
   timeMs: number;
@@ -39,7 +42,10 @@ export class RunController {
     private sampleRateHz = 20,
   ) {
     this.sampleRateHz = Number.isFinite(sampleRateHz)
-      ? Math.min(50, Math.max(10, Math.round(sampleRateHz / 5) * 5))
+      ? Math.min(
+          MAX_LOG_RATE_HZ,
+          Math.max(MIN_LOG_RATE_HZ, Math.round(sampleRateHz / 5) * 5),
+        )
       : 20;
     if (
       !selected.length ||
@@ -169,9 +175,9 @@ export class RunController {
       this.nextGridCommandAt += COMMAND_INTERVAL_MS;
     }
   }
-  private skipMissedGridSamples(elapsed: number) {
+  private skipMissedGridSamples(elapsed: number, graceMs = 0) {
     const boundary = this.boundaryTime(this.nextBoundarySample);
-    while (this.nextGridSampleAt() <= elapsed + SCHEDULE_EPSILON_MS) {
+    while (this.nextGridSampleAt() + graceMs <= elapsed + SCHEDULE_EPSILON_MS) {
       if (
         boundary <= elapsed + SCHEDULE_EPSILON_MS &&
         boundary <= this.nextGridSampleAt() + SCHEDULE_EPSILON_MS
@@ -306,11 +312,10 @@ export class RunController {
         return;
       }
       this.lastTelemetry = now;
-      const latencyMs = now - scheduledAt;
+      const acquiredTimeMs = now - this.started;
+      const latencyMs = acquiredTimeMs - sampleTime;
       const sourceTime = (ageMs: number | undefined) =>
-        ageMs === undefined
-          ? undefined
-          : Math.max(0, sampleTime + latencyMs - ageMs);
+        ageMs === undefined ? undefined : Math.max(0, acquiredTimeMs - ageMs);
       let hxTimeMs = sourceTime(sourceAgeMs?.hx);
       const previous = this.run.samples.at(-1);
       if (
@@ -323,6 +328,7 @@ export class RunController {
       const sample: Sample = {
         ...measurement,
         t: sampleTime,
+        acquiredTimeMs,
         batteryTimeMs: sourceTime(sourceAgeMs?.battery),
         motorTelemetryTimeMs: sourceTime(sourceAgeMs?.motorTelemetry),
         hxTimeMs,
@@ -334,6 +340,8 @@ export class RunController {
         latencyMs,
       };
       this.run.samples.push(sample);
+      const achieved = achievedSampleRateHz(this.run.samples);
+      if (achieved !== undefined) this.run.achievedSampleRateHz = achieved;
       this.update(this.run, "Running");
       if (now - this.lastSave >= 250) {
         this.lastSave = now;
@@ -346,7 +354,9 @@ export class RunController {
     if (this.halted) return;
     this.sampling = false;
     const elapsed = performance.now() - this.started;
-    this.skipMissedGridSamples(elapsed);
+    // A small overrun keeps its slot and starts immediately, charged to
+    // latencyMs, instead of waiting a whole period for the next grid slot.
+    this.skipMissedGridSamples(elapsed, 500 / this.sampleRateHz);
     this.armTimer();
   }
   private persist() {
@@ -366,6 +376,8 @@ export class RunController {
     this.update(this.run, "Stopping outputs…");
     this.stopping = (async () => {
       let stopError = "";
+      const achieved = achievedSampleRateHz(this.run.samples);
+      if (achieved !== undefined) this.run.achievedSampleRateHz = achieved;
       try {
         await this.device.stop();
       } catch (e) {

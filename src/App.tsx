@@ -52,6 +52,7 @@ import { store, download, csv, exportFilename, validateRun } from "./storage";
 import { ProfileEditor } from "./ProfileEditor";
 import { ComboBox } from "./ComboBox";
 import { summarizeRun } from "./summary";
+import { sampleAcquiredMs } from "./timing";
 
 const ResourceSetup = lazy(() =>
   import("./ResourceSetup").then((m) => ({ default: m.ResourceSetup })),
@@ -663,13 +664,21 @@ export default function App() {
   const rate =
     chartSamples.length > 1
       ? ((chartSamples.length - 1) * 1000) /
-        (chartSamples.at(-1)!.t - chartSamples[0].t)
+        (sampleAcquiredMs(chartSamples.at(-1)!) -
+          sampleAcquiredMs(chartSamples[0]))
       : 0;
   const maxGap =
     chartSamples.length > 1
       ? chartSamples
           .slice(1)
-          .reduce((gap, s, i) => Math.max(gap, s.t - chartSamples[i].t), 0)
+          .reduce(
+            (gap, s, i) =>
+              Math.max(
+                gap,
+                sampleAcquiredMs(s) - sampleAcquiredMs(chartSamples[i]),
+              ),
+            0,
+          )
       : 0;
   const identity = device?.identity;
   const activeMotorSelection =
@@ -1495,7 +1504,17 @@ export default function App() {
                               {new Date(r.startedAt).toLocaleString()} · M
                               {r.selected.map((n) => n + 1).join(", M")} ·{" "}
                               {r.samples.length} samples
-                              {r.sampleRateHz ? ` · ${r.sampleRateHz} Hz` : ""}
+                              {r.achievedSampleRateHz !== undefined
+                                ? ` · ${r.achievedSampleRateHz.toFixed(1)} Hz achieved${
+                                    r.sampleRateHz &&
+                                    r.achievedSampleRateHz <
+                                      r.sampleRateHz * 0.9
+                                      ? ` (${r.sampleRateHz} Hz target)`
+                                      : ""
+                                  }`
+                                : r.sampleRateHz
+                                  ? ` · ${r.sampleRateHz} Hz`
+                                  : ""}
                             </p>
                             <small>
                               {r.notes || r.identity.name} · {r.reason}

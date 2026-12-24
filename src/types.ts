@@ -51,6 +51,7 @@ export type Identity = {
 };
 export type Sample = {
   t: number;
+  acquiredTimeMs?: number;
   batteryTimeMs?: number;
   motorTelemetryTimeMs?: number;
   hxTimeMs?: number;
@@ -95,6 +96,7 @@ export type Run = {
   profile: Profile;
   selected: number[];
   sampleRateHz?: number;
+  achievedSampleRateHz?: number;
   identity: Identity;
   calibration?: Calibration;
   notes: string;

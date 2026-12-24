@@ -1,6 +1,7 @@
 import { openDB } from "idb";
 import type { Profile, Run, Sample } from "./types";
 import { validateProfile } from "./profiles";
+import { achievedSampleRateHz, sampleAcquiredMs } from "./timing";
 let connection: ReturnType<typeof openDB> | undefined;
 const db = () =>
   (connection ??= openDB("betabench", 3, {
@@ -40,6 +41,12 @@ export const store = {
           (chunk: { samples: Sample[] }) => chunk.samples,
         );
         delete r.sampleCount;
+      }
+      // Older logs predate the achieved-rate stamp; derive it from the samples
+      // so history never presents the requested rate as the logged one.
+      if (r.achievedSampleRateHz === undefined) {
+        const rate = achievedSampleRateHz(r.samples);
+        if (rate !== undefined) r.achievedSampleRateHz = rate;
       }
     }
     return runs.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
@@ -119,6 +126,7 @@ export function csv(run: Run) {
     v === undefined || v === null ? "" : `"${String(v).replaceAll('"', '""')}"`;
   const head = [
     "time_ms",
+    "acquired_time_ms",
     "fc_time_us",
     "throttle_pct",
     "transmitted_motor_outputs",
@@ -147,6 +155,7 @@ export function csv(run: Run) {
     ...run.samples.map((s) => {
       return [
         s.t,
+        sampleAcquiredMs(s),
         s.fcTime,
         s.throttle,
         s.outputs.join(";"),
@@ -212,6 +221,7 @@ export function validateRun(value: unknown): Run {
     )
       throw Error("Invalid measurement");
     for (const key of [
+      "acquiredTimeMs",
       "voltage",
       "current",
       "power",
