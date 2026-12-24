@@ -4,21 +4,30 @@ import { ComboBox } from "./ComboBox";
 import data from "./targets.json";
 import { hx711Pins, resourceCli, resourcePads, type Pad } from "./resources";
 
-const cleanupOptions = [
-  { id: "gps", label: "GPS", command: "feature -GPS" },
-  { id: "telemetry", label: "Telemetry", command: "feature -TELEMETRY" },
-  { id: "osd", label: "OSD", command: "feature -OSD" },
-  { id: "led", label: "LED strip", command: "feature -LED_STRIP" },
-  { id: "display", label: "Display", command: "feature -DISPLAY" },
-  { id: "esc", label: "ESC sensor", command: "feature -ESC_SENSOR" },
+const cleanupOptions: Array<{
+  id: string;
+  label: string;
+  commands: string[];
+}> = [
+  { id: "gps", label: "GPS", commands: ["feature -GPS"] },
+  { id: "telemetry", label: "Telemetry", commands: ["feature -TELEMETRY"] },
+  { id: "osd", label: "OSD", commands: ["feature -OSD"] },
+  { id: "led", label: "LED strip", commands: ["feature -LED_STRIP"] },
+  { id: "display", label: "Display", commands: ["feature -DISPLAY"] },
+  { id: "esc", label: "ESC sensor", commands: ["feature -ESC_SENSOR"] },
   {
     id: "acc",
     label: "Accelerometer",
-    command: "set acc_hardware = NONE",
+    commands: ["set acc_hardware = NONE"],
   },
-  { id: "baro", label: "Barometer", command: "set baro_hardware = NONE" },
-  { id: "mag", label: "Magnetometer", command: "set mag_hardware = NONE" },
-] as const;
+  { id: "baro", label: "Barometer", commands: ["set baro_hardware = NONE"] },
+  { id: "mag", label: "Magnetometer", commands: ["set mag_hardware = NONE"] },
+  {
+    id: "serial",
+    label: "Serial task 500 Hz",
+    commands: ["set serial_update_rate_hz = 500"],
+  },
+];
 
 export function ResourceSetup({
   writeCli,
@@ -146,7 +155,7 @@ export function ResourceSetup({
     }
   const cleanupCommands = cleanupOptions
     .filter((option) => cleanup.includes(option.id))
-    .map((option) => option.command);
+    .flatMap((option) => option.commands);
   async function runBackup() {
     if (!backupDiff) return;
     setBackupBusy(true);
@@ -166,7 +175,7 @@ export function ResourceSetup({
     setCleanupStatus("");
     try {
       await disableFeatures(cleanupCommands);
-      setCleanupStatus("Disabled features saved. Reboot the FC to apply.");
+      setCleanupStatus("Bench changes saved. Reboot the FC to apply.");
     } catch (e) {
       setCleanupStatus(e instanceof Error ? e.message : String(e));
     } finally {
@@ -405,8 +414,8 @@ export function ResourceSetup({
         </div>
         <p className="subtle">
           Back up the current configuration first if you want a copy for later
-          restoration. Disabled features stay off until re-enabled or restored
-          and the FC is rebooted.
+          restoration. Save the selected bench changes, then reboot the FC to
+          apply them.
         </p>
         <div className="cleanup-options">
           {cleanupOptions.map((option) => (
@@ -449,7 +458,7 @@ export function ResourceSetup({
             onClick={() => void runCleanup()}
           >
             <Power size={14} />
-            {cleanupBusy ? "Disabling…" : "Disable selected"}
+            {cleanupBusy ? "Applying…" : "Apply selected"}
           </button>
         </div>
         {cleanupStatus && <p className="status">{cleanupStatus}</p>}

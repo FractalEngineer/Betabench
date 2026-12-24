@@ -106,19 +106,25 @@ test("disables selected FC resource consumers with an optional backup", async ({
   await page.goto("");
   await page.getByRole("button", { name: "Try simulator" }).click();
   await page.getByRole("button", { name: "Calibration", exact: true }).click();
-  const disable = page.getByRole("button", { name: "Disable selected" });
+  const disable = page.getByRole("button", { name: "Apply selected" });
   await expect(disable).toBeDisabled();
   await page.getByRole("checkbox", { name: "GPS", exact: true }).check();
   await page
     .getByRole("checkbox", { name: "Accelerometer", exact: true })
     .check();
+  await page
+    .getByRole("checkbox", { name: "Serial task 500 Hz", exact: true })
+    .check();
   await expect(page.locator(".cleanup-command")).toContainText(
     "set acc_hardware = NONE",
+  );
+  await expect(page.locator(".cleanup-command")).toContainText(
+    "set serial_update_rate_hz = 500",
   );
   await expect(disable).toBeEnabled();
   await disable.click();
   await expect(
-    page.getByText("Disabled features saved. Reboot the FC to apply."),
+    page.getByText("Bench changes saved. Reboot the FC to apply."),
   ).toBeVisible();
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Backup diff all" }).click();

@@ -630,7 +630,7 @@ export default function App() {
         for (const line of [...commands, "save noreboot"])
           await session.run(line);
       });
-      setStatus("FC features disabled and saved. Reboot the FC to apply.");
+      setStatus("FC settings saved. Reboot the FC to apply.");
     } catch (e) {
       setError(String(e));
       throw e;
