@@ -277,7 +277,8 @@ Two controls are easy to confuse:
 
 Manual motor-test sliders hold their values until changed or until **STOP ALL
 MOTORS** is pressed. They are behind the same explicit output-enable gate as a
-run.
+run. Once a slider has focus, the mouse wheel steps its throttle by one percent;
+the wheel is ignored until that slider is focused.
 
 ## How the log is produced
 
@@ -346,7 +347,13 @@ current rises.
 
 The chart can display throttle, voltage, current, power, thrust, efficiency,
 RPM, and ESC temperature together. Missing measurements stay empty; the
-application does not invent a value.
+application does not invent a value. Both the live and history graphs share
+the same hover crosshair, colored measurement keys, click-to-pin readout,
+nearest-sample free-pointer bubble, horizontal wheel zoom, **Reset view**, and
+250 ms sensor-trace **Smooth** control. The history page reserves its run
+comparison area above the saved-run list so selecting runs does not move the
+list down into the page. RPM is shown in kRPM on the bench and charts while
+stored and exported values remain in RPM.
 
 - **Holes in a trace** usually mean the underlying sensor value is missing or
   invalid: no HX711 sample, stale HX711 data, saturation, missing calibration,

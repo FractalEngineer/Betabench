@@ -41,6 +41,63 @@ test("the live plot runs, resets on a run and holds until resumed", async ({
   await expect(page.locator(".chart-state")).toHaveText("LIVE");
 });
 
+test("the live recording canvas supports pinning, snapping, zoom and smoothing", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("");
+  await page.getByRole("button", { name: "Try simulator" }).click();
+  await page.getByLabel("Bench is secured and ready.").check();
+  await page.getByRole("button", { name: /Run profile/ }).click();
+  await expect(page.getByText("● RECORDING", { exact: true })).toBeVisible({
+    timeout: 15000,
+  });
+  const chart = page.locator(".chart");
+  const canvas = page.locator(".chart canvas.live-canvas");
+  await expect(canvas).toBeVisible();
+  await expect(page.locator(".telemetry-rate")).toContainText(
+    /\d+\.\d Hz telemetry/,
+  );
+  await canvas.scrollIntoViewIfNeeded();
+  const box = await canvas.boundingBox();
+  expect(box).not.toBeNull();
+  const pointer = {
+    x: box!.x + box!.width * 0.55,
+    y: box!.y + box!.height * 0.5,
+  };
+
+  await page.mouse.move(pointer.x, pointer.y);
+  await expect(page.locator(".canvas-chart-tooltip")).toBeVisible();
+  await page.mouse.click(pointer.x, pointer.y);
+  await expect(chart).toHaveAttribute("data-pinned", "true");
+  await expect(page.locator(".chart-pin-shield")).toBeVisible();
+  await page.mouse.move(pointer.x - 12, pointer.y + 8);
+  await expect(page.locator(".chart-pointer-tooltip")).toBeVisible();
+  await page.mouse.click(pointer.x - 12, pointer.y + 8);
+  await expect(chart).not.toHaveAttribute("data-pinned", "true");
+
+  await page.mouse.move(pointer.x, pointer.y);
+  await page.mouse.wheel(0, -400);
+  const reset = page.getByRole("button", { name: "Reset view" });
+  await expect(reset).toBeVisible();
+  await reset.click();
+  await expect(reset).toHaveCount(0);
+
+  const smooth = page.getByLabel("Smooth sensor traces", { exact: true });
+  await expect(smooth).not.toBeChecked();
+  await smooth.check();
+  await expect(smooth).toBeChecked();
+  await page
+    .getByRole("button", { name: "STOP ALL MOTORS", exact: true })
+    .first()
+    .click();
+  await expect(page.locator(".chart-state")).toHaveText("HOLD", {
+    timeout: 15000,
+  });
+  expect(errors).toEqual([]);
+});
+
 test("manual sliders, the CLI tab and writing resources to the FC", async ({
   page,
 }) => {
@@ -113,4 +170,34 @@ test("manual sliders, the CLI tab and writing resources to the FC", async ({
     page.getByRole("button", { name: "Connect FC", exact: true }),
   ).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("a focused throttle slider steps with the mouse wheel", async ({
+  page,
+}) => {
+  await page.goto("");
+  await page.getByRole("button", { name: "Try simulator" }).click();
+  await page.getByLabel("Bench is secured and ready.").check();
+  const slider = page.getByLabel("Motor 1 throttle");
+  const output = page.locator(".motor-slider output").first();
+  await slider.fill("40");
+  await slider.evaluate((element) => (element as HTMLInputElement).blur());
+  await slider.dispatchEvent("wheel", { deltaY: -120 });
+  await expect(slider).toHaveValue("40");
+
+  const box = await slider.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.click(box!.x + box!.width * 0.25, box!.y + box!.height / 2);
+  await expect
+    .poll(() =>
+      slider.evaluate((element) => document.activeElement === element),
+    )
+    .toBe(true);
+  const clicked = Number(await slider.inputValue());
+  await page.mouse.wheel(0, -100);
+  await expect(slider).toHaveValue(String(Math.min(100, clicked + 1)));
+  await expect(output).toHaveText(`${Math.min(100, clicked + 1)}%`);
+  await page.mouse.wheel(0, 100);
+  await expect(slider).toHaveValue(String(clicked));
+  await expect(output).toHaveText(`${clicked}%`);
 });

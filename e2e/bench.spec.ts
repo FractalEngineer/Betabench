@@ -173,16 +173,21 @@ test("ESC telemetry follows the selected motors with numbered readings", async (
     "RPM",
     "ESC temp",
   ]);
-  await expect(page.locator(".metric-selector label")).toHaveText([
+  await expect(
+    page.locator(".metric-selector label:not(.chart-smooth-toggle)"),
+  ).toHaveText([
     "Throttle (%)",
     "Voltage (V)",
     "Current (A)",
     "Power (W)",
     "Thrust (g)",
     "Efficiency (g/W)",
-    "RPM (rpm)",
+    "RPM (kRPM)",
     "ESC temp (°C)",
   ]);
+  await expect(
+    page.locator(".stat", { hasText: "RPM" }).locator(".stat-value"),
+  ).toContainText("kRPM");
   await expect(page.getByLabel("Show ESC temp", { exact: true })).toBeChecked();
   await expect(page.getByLabel("Show RPM", { exact: true })).toBeChecked();
 
@@ -272,6 +277,18 @@ test("history comparison notes pick order, hover deltas and peak snapshots", asy
   await expect(rows.nth(0)).toContainText("Heavy prop");
   await expect(rows.nth(1)).toContainText("Race prop");
   await expect(rows.nth(2)).toContainText("Baseline prop");
+  const comparison = page.locator(".history-comparison");
+  const reservedChart = comparison.locator(".history-comparison-chart");
+  await expect(comparison.locator(".empty-chart")).toBeVisible();
+  const reservedBefore = await reservedChart.boundingBox();
+  const firstRow = await rows.nth(0).boundingBox();
+  const comparisonBox = await comparison.boundingBox();
+  expect(reservedBefore).not.toBeNull();
+  expect(firstRow).not.toBeNull();
+  expect(comparisonBox).not.toBeNull();
+  expect(comparisonBox!.y + comparisonBox!.height).toBeLessThanOrEqual(
+    firstRow!.y,
+  );
   for (let index = 0; index < 3; index++) {
     const summary = rows.nth(index).locator(".run-summary");
     await expect(summary).toContainText("Max thrust");
@@ -293,6 +310,11 @@ test("history comparison notes pick order, hover deltas and peak snapshots", asy
   await expect(rows.nth(0)).toHaveCSS("outline-style", "solid");
   await expect(rows.nth(1)).toHaveCSS("outline-style", "dashed");
   await expect(rows.nth(2)).toHaveCSS("outline-style", "dotted");
+  const reservedAfter = await reservedChart.boundingBox();
+  expect(reservedAfter).not.toBeNull();
+  expect(Math.abs(reservedAfter!.height - reservedBefore!.height)).toBeLessThan(
+    1,
+  );
   await expect(
     page.locator(
       '.history-panel .chart .recharts-line-curve[stroke-dasharray="7 4"]',
@@ -326,6 +348,49 @@ test("history comparison notes pick order, hover deltas and peak snapshots", asy
   await expect(
     tooltip.locator(".tooltip-table tbody small").first(),
   ).toHaveText(/^(?:[+-]?\d+\.\d%|—)$/);
+
+  const historyChart = page.locator(".history-panel .chart");
+  await chart.click({
+    position: { x: box!.width * 0.55, y: box!.height * 0.5 },
+  });
+  await expect(historyChart).toHaveAttribute("data-pinned", "true");
+  await expect(page.locator(".history-panel .chart-pin-shield")).toBeVisible();
+  await page.mouse.move(
+    box!.x + box!.width * 0.45,
+    box!.y + box!.height * 0.42,
+  );
+  await expect(
+    page.locator(".history-panel .chart-pointer-tooltip"),
+  ).toBeVisible();
+  await page.locator(".history-panel .chart-pin-shield").click({
+    position: { x: 12, y: 12 },
+  });
+  await expect(historyChart).not.toHaveAttribute("data-pinned", "true");
+
+  await page.mouse.move(box!.x + box!.width * 0.55, box!.y + box!.height * 0.5);
+  await page.mouse.wheel(0, -400);
+  const reset = page
+    .locator(".history-panel")
+    .getByRole("button", { name: "Reset view", exact: true });
+  await expect(reset).toBeVisible();
+  await reset.click();
+  await expect(reset).toHaveCount(0);
+
+  const linePaths = page.locator(".history-panel .chart .recharts-line-curve");
+  const beforeSmooth = await linePaths.evaluateAll((lines) =>
+    lines.map((line) => line.getAttribute("d")).join("|"),
+  );
+  await page
+    .locator(".history-panel")
+    .getByLabel("Smooth sensor traces", { exact: true })
+    .check();
+  await expect
+    .poll(() =>
+      linePaths.evaluateAll((lines) =>
+        lines.map((line) => line.getAttribute("d")).join("|"),
+      ),
+    )
+    .not.toBe(beforeSmooth);
 
   const selectAll = page.getByRole("checkbox", {
     name: "Select all saved runs",

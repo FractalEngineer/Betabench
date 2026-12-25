@@ -4,6 +4,7 @@ import {
   MeasurementsChart,
   MetricSelector,
   type Metric,
+  type TimeRange,
 } from "./MeasurementsChart";
 import {
   currentScaleFromReading,
@@ -52,6 +53,7 @@ import { RunController } from "./runner";
 import { store, download, csv, exportFilename, validateRun } from "./storage";
 import { ProfileEditor } from "./ProfileEditor";
 import { ComboBox } from "./ComboBox";
+import { MotorThrottleSlider } from "./MotorThrottleSlider";
 import { summarizeRun } from "./summary";
 import { expectedSampleCount, sampleAcquiredMs } from "./timing";
 
@@ -112,6 +114,15 @@ export default function App() {
     "rpm",
     "escTemp",
   ]);
+  const [smooth, setSmooth] = useState(() => {
+    try {
+      return localStorage.getItem("betabench-smooth") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [liveZoom, setLiveZoom] = useState<TimeRange>();
+  const [historyZoom, setHistoryZoom] = useState<TimeRange>();
   const [loadUnit, setLoadUnit] = useState<LoadUnit>(() =>
     (localStorage.getItem("load-unit") as LoadUnit) in loadUnits
       ? (localStorage.getItem("load-unit") as LoadUnit)
@@ -150,12 +161,26 @@ export default function App() {
   async function refresh() {
     setRuns(await store.runs());
   }
+  function toggleSmooth(next: boolean) {
+    setSmooth(next);
+    try {
+      localStorage.setItem("betabench-smooth", String(next));
+    } catch {
+      /* The chart filter still works when storage is unavailable. */
+    }
+  }
   useEffect(() => {
     const selected = runs.filter((run) => overlays.includes(run.id)).length;
     if (selectAllRuns.current)
       selectAllRuns.current.indeterminate =
         selected > 0 && selected < runs.length;
   }, [tab, runs, overlays]);
+  useEffect(() => {
+    setLiveZoom(undefined);
+  }, [activeRun?.id, device?.identity.uid]);
+  useEffect(() => {
+    setHistoryZoom(undefined);
+  }, [overlays.join("\u0000")]);
   useEffect(() => {
     void Promise.all([store.profiles(), store.runs()])
       .then(([p, r]) => {
@@ -1209,22 +1234,13 @@ export default function App() {
                 {device ? (
                   <div className="motor-sliders">
                     {manual.map((value, i) => (
-                      <label className="motor-slider" key={i}>
-                        <span>M{i + 1}</span>
-                        <input
-                          type="range"
-                          min="0"
-                          max="100"
-                          step="1"
-                          value={value}
-                          disabled={!enabled || running}
-                          aria-label={`Motor ${i + 1} throttle`}
-                          onChange={(e) =>
-                            void setManualMotor(i, Number(e.target.value))
-                          }
-                        />
-                        <output>{value}%</output>
-                      </label>
+                      <MotorThrottleSlider
+                        key={i}
+                        motor={i}
+                        value={value}
+                        disabled={!enabled || running}
+                        onChange={(next) => void setManualMotor(i, next)}
+                      />
                     ))}
                   </div>
                 ) : (
@@ -1304,10 +1320,12 @@ export default function App() {
                         <Fragment key={motor}>
                           {stat(
                             `RPM${suffix}`,
-                            sample.rpm?.[motor],
-                            "rpm",
+                            sample.rpm?.[motor] === undefined
+                              ? undefined
+                              : sample.rpm[motor] / 1000,
+                            "kRPM",
                             <RotateCw size={13} />,
-                            0,
+                            2,
                           )}
                           {stat(
                             `ESC temp${suffix}`,
@@ -1326,6 +1344,10 @@ export default function App() {
                     onChange={setSelectedMetrics}
                     unit={loadUnit}
                     showMotorTelemetry={selectedMotorTelemetry}
+                    smooth={smooth}
+                    onSmoothChange={toggleSmooth}
+                    zoomed={!!liveZoom}
+                    onResetZoom={() => setLiveZoom(undefined)}
                   />
                   <div className="chart-control">
                     <span className="chart-state">
@@ -1371,6 +1393,12 @@ export default function App() {
                   selected={selectedMetrics}
                   unit={loadUnit}
                   live={running && held === undefined}
+                  smooth={smooth}
+                  zoom={liveZoom}
+                  onZoomChange={setLiveZoom}
+                  resetKey={`${activeRun?.id ?? "live"}:${
+                    running ? "rec" : "idle"
+                  }:${held ? "held" : "live"}`}
                 />
                 <div className="telemetry-footer">
                   <span>{status}</span>
@@ -1454,6 +1482,42 @@ export default function App() {
                 <p>No saved runs.</p>
               ) : (
                 <>
+                  <div className="history-comparison">
+                    <div className="section-heading">
+                      <h2>Run comparison</h2>
+                      <span>
+                        {overlays.length
+                          ? `${overlays.length} selected`
+                          : "Select runs below"}
+                      </span>
+                    </div>
+                    <MetricSelector
+                      selected={selectedMetrics}
+                      onChange={setSelectedMetrics}
+                      unit={loadUnit}
+                      showMotorTelemetry={overlayMotorTelemetry}
+                      smooth={smooth}
+                      onSmoothChange={toggleSmooth}
+                      zoomed={!!historyZoom}
+                      onResetZoom={() => setHistoryZoom(undefined)}
+                    />
+                    <div className="history-comparison-chart">
+                      {overlaySeries.length > 0 ? (
+                        <MeasurementsChart
+                          series={overlaySeries}
+                          selected={selectedMetrics}
+                          unit={loadUnit}
+                          smooth={smooth}
+                          zoom={historyZoom}
+                          onZoomChange={setHistoryZoom}
+                        />
+                      ) : (
+                        <div className="empty-chart">
+                          Select saved runs below to compare them here.
+                        </div>
+                      )}
+                    </div>
+                  </div>
                   <div className="run-list">
                     {runs.map((r) => {
                       const overlayIndex = overlays.indexOf(r.id);
@@ -1623,22 +1687,6 @@ export default function App() {
                       );
                     })}
                   </div>
-                  {overlaySeries.length > 0 && (
-                    <>
-                      <h3>Run comparison</h3>
-                      <MetricSelector
-                        selected={selectedMetrics}
-                        onChange={setSelectedMetrics}
-                        unit={loadUnit}
-                        showMotorTelemetry={overlayMotorTelemetry}
-                      />
-                      <MeasurementsChart
-                        series={overlaySeries}
-                        selected={selectedMetrics}
-                        unit={loadUnit}
-                      />
-                    </>
-                  )}
                 </>
               )}
             </section>
@@ -1984,22 +2032,13 @@ export default function App() {
                       </label>
                       <div className="motor-sliders">
                         {manual.map((value, i) => (
-                          <label className="motor-slider" key={i}>
-                            <span>M{i + 1}</span>
-                            <input
-                              type="range"
-                              min="0"
-                              max="100"
-                              step="1"
-                              value={value}
-                              disabled={!enabled || running}
-                              aria-label={`Motor ${i + 1} throttle`}
-                              onChange={(e) =>
-                                void setManualMotor(i, Number(e.target.value))
-                              }
-                            />
-                            <output>{value}%</output>
-                          </label>
+                          <MotorThrottleSlider
+                            key={i}
+                            motor={i}
+                            value={value}
+                            disabled={!enabled || running}
+                            onChange={(next) => void setManualMotor(i, next)}
+                          />
                         ))}
                       </div>
                       <div className="actions calibration-stop">

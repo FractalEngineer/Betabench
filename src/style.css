@@ -669,12 +669,46 @@ main {
 .metric-selector input {
   accent-color: currentColor;
 }
+.metric-selector .chart-smooth-toggle {
+  margin-left: auto;
+  padding-left: 14px;
+  border-left: 1px solid var(--border);
+  color: var(--text);
+  white-space: nowrap;
+}
+.metric-selector .chart-reset-view {
+  flex-shrink: 0;
+  gap: 4px;
+  padding: 4px 8px;
+  font-size: 11px;
+}
 .chart {
   height: 320px;
   width: 100%;
   margin-top: 10px;
   min-width: 0;
   font-size: 11px;
+  position: relative;
+}
+.chart-pin-shield {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  cursor: pointer;
+}
+.chart svg:focus:not(:focus-visible) {
+  outline: none;
+}
+.canvas-chart-tooltip {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+}
+.canvas-chart-tooltip.place-left {
+  transform: translateX(-100%);
+}
+.canvas-chart-tooltip .chart-tooltip {
+  max-width: min(520px, calc(100vw - 48px));
 }
 .live-canvas {
   display: block;
@@ -786,6 +820,29 @@ main {
   gap: 10px;
   margin-top: 14px;
 }
+.history-comparison {
+  --history-chart-height: 320px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 18px;
+}
+.history-comparison > .section-heading {
+  margin-bottom: 12px;
+}
+.history-comparison-chart {
+  height: var(--history-chart-height);
+  margin-top: 10px;
+}
+.history-comparison-chart > .chart {
+  height: 100%;
+  margin-top: 0;
+}
+.history-comparison-chart > .empty-chart {
+  border: 1px dashed var(--border);
+  border-radius: 3px;
+}
+.history-panel > .run-list {
+  margin-top: 16px;
+}
 .run-row {
   display: flex;
   align-items: center;
@@ -871,9 +928,6 @@ main {
 }
 .state-aborted {
   color: #f07676;
-}
-.history-panel h3 {
-  margin: 20px 0 15px;
 }
 .loadcell-grid {
   display: grid;
@@ -1147,7 +1201,7 @@ pre {
   border: 1px solid var(--border);
   border-radius: 3px;
   padding: 10px 12px;
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 76%, transparent);
   box-shadow: 0 5px 16px #0004;
   color: var(--text);
   font-size: 11px;
@@ -1241,6 +1295,58 @@ pre {
 }
 .tooltip-table td small.delta-down {
   color: #f07676;
+}
+.chart-pointer-marker {
+  position: absolute;
+  z-index: 6;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #0006;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.chart-pointer-tooltip {
+  position: absolute;
+  z-index: 6;
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  column-gap: 6px;
+  row-gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  box-shadow: 0 3px 10px #0003;
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.chart-pointer-key {
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+}
+.chart-pointer-tooltip strong {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.chart-pointer-tooltip strong small {
+  margin-left: 3px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 400;
+}
+.chart-pointer-meta {
+  grid-column: 2;
+  color: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 @media (min-width: 1500px) {
   .sidebar {
@@ -1445,8 +1551,16 @@ pre {
   .metric-selector {
     gap: 10px;
   }
+  .metric-selector .chart-smooth-toggle {
+    margin-left: 0;
+    padding-left: 0;
+    border-left: 0;
+  }
   .chart {
     height: 260px;
+  }
+  .history-comparison {
+    --history-chart-height: 260px;
   }
   .recharts-tooltip-wrapper {
     position: absolute !important;
@@ -1457,6 +1571,16 @@ pre {
     transform: none !important;
   }
   .chart-tooltip {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+  }
+  .canvas-chart-tooltip {
+    left: 6px !important;
+    right: 6px;
+    transform: none !important;
+  }
+  .canvas-chart-tooltip .chart-tooltip {
     width: 100%;
     min-width: 0;
     max-width: none;
