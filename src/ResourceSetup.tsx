@@ -30,12 +30,14 @@ const cleanupOptions: Array<{
 ];
 
 export function ResourceSetup({
+  focusSerial,
   writeCli,
   detect,
   backupDiff,
   disableFeatures,
   rebootFc,
 }: {
+  focusSerial?: boolean;
   writeCli?: (lines: string[]) => Promise<void>;
   detect?: () => Promise<string>;
   backupDiff?: () => Promise<void>;
@@ -423,6 +425,7 @@ export function ResourceSetup({
               <input
                 type="checkbox"
                 checked={cleanup.includes(option.id)}
+                autoFocus={option.id === "serial" && focusSerial}
                 onChange={(event) =>
                   setCleanup(
                     event.target.checked

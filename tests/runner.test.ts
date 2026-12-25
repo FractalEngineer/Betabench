@@ -4,6 +4,7 @@ import { RunController } from "../src/runner";
 import { evaluate, presets } from "../src/profiles";
 import { Simulator } from "../src/device";
 import { store } from "../src/storage";
+import type { Tick } from "../src/playback";
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -28,6 +29,15 @@ describe("run lifecycle", () => {
     ).toThrow();
   });
   it("records a valid log rate and clamps unsupported values", () => {
+    const defaults = new RunController(
+      new Simulator(),
+      presets[0],
+      [0],
+      "",
+      () => {},
+    ).run;
+    expect(defaults.sampleRateHz).toBe(25);
+    expect(defaults.playback?.commandHz).toBe(100);
     const r = new RunController(
       new Simulator(),
       presets[0],
@@ -44,7 +54,7 @@ describe("run lifecycle", () => {
     expect(
       new RunController(new Simulator(), presets[0], [0], "", () => {}, 1).run
         .sampleRateHz,
-    ).toBe(10);
+    ).toBe(5);
     expect(
       new RunController(new Simulator(), presets[0], [0], "", () => {}, 50).run
         .sampleRateHz,
@@ -81,6 +91,8 @@ describe("run lifecycle", () => {
   }
 
   it.each([
+    [5, 0, 0],
+    [25, 0, 0],
     [50, 0, 0],
     [20, 0, 0],
     [20, 67, 333],
@@ -94,7 +106,11 @@ describe("run lifecycle", () => {
       await vi.advanceTimersByTimeAsync(28500);
       expect(r.run.state).toBe("complete");
       expect(r.run.timing).toBe("profile-synchronous-v1");
-      expect(motors).toHaveBeenCalledTimes(1400);
+      expect(motors).toHaveBeenCalledTimes(2800);
+      expect(r.run.playback).toMatchObject({
+        commandCount: 2800,
+        maxCommandDelayMs: 0,
+      });
       const samples = r.run.samples;
       expect(samples[0]).toMatchObject({
         t: 0,
@@ -105,15 +121,15 @@ describe("run lifecycle", () => {
       for (const [i, s] of samples.entries()) {
         expect(s.t).toBeGreaterThan(i ? samples[i - 1].t : -1);
         expect(s.commandTimeMs).toBeLessThanOrEqual(s.t);
-        expect(s.t - s.commandTimeMs!).toBeLessThan(20);
+        expect(s.t - s.commandTimeMs!).toBeLessThan(10);
         expect(s.throttle).toBe(
           evaluate(r.run.profile, s.commandTimeMs!).throttle,
         );
       }
-      expect(motors.mock.calls[200][0][0]).toBe(
+      expect(motors.mock.calls[400][0][0]).toBe(
         evaluate(presets[0], 4000).output,
       );
-      expect(motors.mock.calls[950][0][0]).toBe(
+      expect(motors.mock.calls[1900][0][0]).toBe(
         evaluate(presets[0], 19000).output,
       );
       for (const s of samples) {
@@ -165,21 +181,21 @@ describe("run lifecycle", () => {
       name: "Off-grid steps",
       points: [
         { id: "p0", timeMs: 0, throttle: 20 },
-        { id: "p1", timeMs: 130, throttle: 20 },
-        { id: "p2", timeMs: 130, throttle: 60 },
-        { id: "p3", timeMs: 270, throttle: 60 },
-        { id: "p4", timeMs: 270, throttle: 30 },
-        { id: "p5", timeMs: 430, throttle: 30 },
-        { id: "p6", timeMs: 430, throttle: 100 },
+        { id: "p1", timeMs: 135, throttle: 20 },
+        { id: "p2", timeMs: 135, throttle: 60 },
+        { id: "p3", timeMs: 275, throttle: 60 },
+        { id: "p4", timeMs: 275, throttle: 30 },
+        { id: "p5", timeMs: 435, throttle: 30 },
+        { id: "p6", timeMs: 435, throttle: 100 },
         { id: "p7", timeMs: 500, throttle: 0 },
       ],
     };
     const { r, motors } = await playback(20, 0, 0, profile);
     await vi.advanceTimersByTimeAsync(600);
     expect(r.run.state).toBe("complete");
-    // 25 regular 20 ms commands plus the three off-grid profile points.
-    expect(motors).toHaveBeenCalledTimes(28);
-    for (const timeMs of [0, 130, 270, 430]) {
+    // 50 regular 10 ms commands plus the three off-grid profile points.
+    expect(motors).toHaveBeenCalledTimes(53);
+    for (const timeMs of [0, 135, 275, 435]) {
       const sample = r.run.samples.find((entry) => entry.t === timeMs);
       const expected = evaluate(profile, timeMs);
       expect(sample).toMatchObject({
@@ -193,7 +209,7 @@ describe("run lifecycle", () => {
     for (const [i, sample] of r.run.samples.entries()) {
       expect(sample.t).toBeGreaterThan(i ? r.run.samples[i - 1].t : -1);
       expect(sample.commandTimeMs).toBeLessThanOrEqual(sample.t);
-      expect(sample.t - sample.commandTimeMs!).toBeLessThan(20);
+      expect(sample.t - sample.commandTimeMs!).toBeLessThan(10);
     }
   });
   it("maps source completion ages onto the playback timeline", async () => {
@@ -228,7 +244,7 @@ describe("run lifecycle", () => {
     });
     await r.stop("done");
   });
-  it("keeps required profile samples when telemetry spans several slots", async () => {
+  it("aborts rather than extending the profile for missed boundaries", async () => {
     const profile = {
       ...presets[1],
       id: "busy-boundaries",
@@ -243,16 +259,14 @@ describe("run lifecycle", () => {
     };
     const { r } = await playback(50, 30, 0, profile);
     await vi.advanceTimersByTimeAsync(250);
-    expect(r.run.state).toBe("complete");
-    for (const timeMs of [0, 45, 85]) {
-      const sample = r.run.samples.find((entry) => entry.t === timeMs);
-      expect(sample).toMatchObject({
-        t: timeMs,
-        commandTimeMs: timeMs,
-        throttle: evaluate(profile, timeMs).throttle,
-      });
-      expect(sample!.latencyMs).toBeGreaterThanOrEqual(30);
-    }
+    expect(r.run.state).toBe("aborted");
+    expect(r.run.reason).toBe("Missed profile boundary");
+    expect(r.run.samples.every((s) => s.acquiredTimeMs! <= 100)).toBe(true);
+    expect(r.run.samples[0]).toMatchObject({
+      t: 0,
+      commandTimeMs: 0,
+      latencyMs: 30,
+    });
     for (const [i, sample] of r.run.samples.entries()) {
       expect(sample.t).toBeGreaterThan(i ? r.run.samples[i - 1].t : -1);
       expect(sample.commandTimeMs).toBeLessThanOrEqual(sample.t);
@@ -265,10 +279,79 @@ describe("run lifecycle", () => {
     expect(r.run.state).toBe("aborted");
     expect(motors).toHaveBeenCalledTimes(1);
   });
+  it("stops at the endpoint even if the last read is still pending", async () => {
+    const profile = {
+      ...presets[1],
+      points: [
+        { id: "a", timeMs: 0, throttle: 60 },
+        { id: "b", timeMs: 100, throttle: 60 },
+      ],
+    };
+    const { r } = await playback(50, 80, 0, profile);
+    await vi.advanceTimersByTimeAsync(101);
+    expect(r.run.state).toBe("complete");
+    expect(r.run.samples).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(r.run.samples).toHaveLength(1);
+  });
   it("stops on stale telemetry even with a pending read", async () => {
     const { r } = await playback(50, 600);
     await vi.advanceTimersByTimeAsync(650);
     expect(r.run.state).toBe("aborted");
     expect(r.run.samples).toEqual([]);
+  });
+  it("stops independently of an unresolved motor write", async () => {
+    const { r, motors } = await playback(25);
+    motors.mockImplementationOnce(() => new Promise(() => {}));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(r.run.state).toBe("aborted");
+    expect(r.run.reason).toContain("250 ms");
+    expect(motors).toHaveBeenCalledTimes(2);
+  });
+  it("keeps a valid 25 Hz log slot when its 100 Hz write expired in transit", async () => {
+    const terminate = vi.fn();
+    let receive!: (event: { data: Tick }) => void;
+    vi.stubGlobal("window", {});
+    vi.stubGlobal(
+      "Worker",
+      class {
+        set onmessage(callback: typeof receive) {
+          receive = callback;
+        }
+        postMessage() {}
+        terminate = terminate;
+      },
+    );
+    const { r, motors } = await playback(25);
+    const origin = performance.timeOrigin + performance.now();
+    const send = (timeMs: number, sampleAt?: number) =>
+      receive({
+        data: {
+          origin,
+          sampleAt,
+          command: {
+            timeMs,
+            boundary: timeMs === 0,
+            ...evaluate(r.run.profile, timeMs),
+          },
+        },
+      });
+    send(0, 0);
+    await vi.advanceTimersByTimeAsync(30);
+    send(30);
+    await vi.advanceTimersByTimeAsync(22);
+    send(40, 40);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(motors).toHaveBeenCalledTimes(2);
+    expect(r.run.samples.at(-1)).toMatchObject({
+      t: 40,
+      commandTimeMs: 30,
+      commandIssuedMs: 30,
+      acquiredTimeMs: 52,
+    });
+    await r.stop("Emergency stop");
+    expect(terminate).toHaveBeenCalledOnce();
+    send(50);
+    expect(motors).toHaveBeenCalledTimes(2);
   });
 });

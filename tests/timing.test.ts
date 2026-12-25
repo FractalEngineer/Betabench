@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   achievedSampleRateHz,
   expectedSampleCount,
+  missedLogRate,
   sampleAcquiredMs,
 } from "../src/timing";
 import { presets } from "../src/profiles";
-import type { Sample } from "../src/types";
+import type { Run, Sample } from "../src/types";
+import { Simulator } from "../src/device";
 
 const sample = (t: number, extra: Partial<Sample> = {}): Sample => ({
   t,
@@ -15,6 +17,27 @@ const sample = (t: number, extra: Partial<Sample> = {}): Sample => ({
 });
 
 describe("log timing", () => {
+  it("warns for missing slots and visibly low rates on completed runs", () => {
+    const run: Run = {
+      id: "test",
+      version: 1,
+      state: "complete",
+      profile: presets[1],
+      selected: [0],
+      notes: "",
+      startedAt: "",
+      identity: new Simulator().identity,
+      sampleRateHz: 25,
+      achievedSampleRateHz: 24.998,
+      samples: Array.from({ length: 300 }, (_, i) => sample(i * 40)),
+    };
+    expect(missedLogRate(run)).toBe(false);
+    expect(missedLogRate({ ...run, achievedSampleRateHz: 24.9 })).toBe(true);
+    expect(missedLogRate({ ...run, samples: run.samples.slice(1) })).toBe(true);
+    expect(missedLogRate({ ...run, state: "aborted", samples: [] })).toBe(
+      false,
+    );
+  });
   it("uses the explicit acquisition time or falls back to t plus latency", () => {
     expect(sampleAcquiredMs(sample(100, { latencyMs: 40 }))).toBe(140);
     expect(

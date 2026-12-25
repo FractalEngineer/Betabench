@@ -31,7 +31,7 @@ Betaflight changes are limited to an opt-in `USE_HX711` raw sensor driver, persi
 - [x] Generate generic GPIO reassignment directly from the selected target configuration; release every selected GPIO alias with resource commands only.
 - [x] Remove the UART-assignment paste requirement, expand target resources, and support direct custom GPIO entry.
   - Pinned 629 target configurations; 32 web unit tests, four generator tests, 10 Edge browser tests and production build passed. Refreshed the load-cell screenshot.
-- [x] Retain stock MSP discovery, priority Stop, 50 Hz worker commands, 20 Hz telemetry and run aborts.
+- [x] Retain stock MSP discovery, priority Stop, 100 Hz worker commands, 25 Hz default logging (5–50 Hz) and run aborts.
 - [x] Retain incremental run logging, interrupted-run recovery, overlays and CSV/JSON exports.
 - [x] Run HX711 driver host tests.
 - [x] Finish final unit/browser checks and inspect desktop/mobile charts and resource setup.

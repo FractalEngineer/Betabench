@@ -1,5 +1,21 @@
 import { duration } from "./profiles";
-import type { Profile, Sample } from "./types";
+import type { Profile, Run, Sample } from "./types";
+
+export const DEFAULT_LOG_HZ = 25;
+export const MIN_LOG_HZ = 5;
+export const MAX_LOG_HZ = 50;
+export const LOG_STEP_HZ = 5;
+
+// Use the displayed precision. A 24.998 Hz capture reads as 25.0 Hz.
+// Missing a slot also matters when an extra boundary hides the loss.
+export function missedLogRate(run: Run) {
+  if (!run.sampleRateHz || run.state !== "complete") return false;
+  return (
+    (run.achievedSampleRateHz !== undefined &&
+      Number(run.achievedSampleRateHz.toFixed(1)) < run.sampleRateHz) ||
+    run.samples.length < expectedSampleCount(run.profile, run.sampleRateHz)
+  );
+}
 
 // `t` is the scheduled logical slot. The measurement finishes `latencyMs`
 // later on the same run clock, or `acquiredTimeMs` when recorded explicitly.

@@ -95,6 +95,21 @@ test("hiding the page aborts an active run", async ({ page }) => {
     page.getByText("● RECORDING", { exact: true }),
   ).not.toBeVisible();
 });
+test("hiding the page stops manual outputs and clears the enable gate", async ({
+  page,
+}) => {
+  await page.goto("");
+  await page.getByRole("button", { name: "Try simulator" }).click();
+  const gate = page.getByLabel("Bench is secured and ready.");
+  const slider = page.getByLabel("Motor 1 throttle");
+  await gate.check();
+  await slider.fill("50");
+  await expect(page.locator(".stats")).toContainText("5.67");
+  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  await expect(gate).not.toBeChecked();
+  await expect(slider).toHaveValue("0");
+  await expect(page.locator(".stats")).toContainText("0.15");
+});
 test("late main-thread delivery aborts rather than replaying motor commands", async ({
   page,
 }) => {

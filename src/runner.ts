@@ -1,24 +1,65 @@
 import type { BenchDevice, Profile, Run, Sample } from "./types";
-import { duration, evaluate, validateProfile } from "./profiles";
+import { duration, validateProfile } from "./profiles";
 import { store } from "./storage";
-import { achievedSampleRateHz } from "./timing";
-const COMMAND_INTERVAL_MS = 20;
-const MIN_LOG_RATE_HZ = 10;
-const MAX_LOG_RATE_HZ = 50;
+import {
+  achievedSampleRateHz,
+  DEFAULT_LOG_HZ,
+  MIN_LOG_HZ,
+  MAX_LOG_HZ,
+  LOG_STEP_HZ,
+} from "./timing";
+import {
+  PlaybackClock,
+  COMMAND_HZ,
+  COMMAND_PERIOD,
+  type ClockRequest,
+  type Command,
+  type Tick,
+} from "./playback";
+function startPlayback(
+  profile: Profile,
+  rate: number,
+  onTick: (tick: Tick) => void,
+  onError: (reason: string) => void,
+) {
+  const request: ClockRequest = { type: "start", profile, rate };
+  if (typeof window === "undefined") {
+    // Non-browser test harness uses the identical clock with virtual timers.
+    const clock = new PlaybackClock(onTick);
+    queueMicrotask(() => clock.receive(request));
+    return clock;
+  }
+  const worker = new Worker(new URL("./playback.worker.ts", import.meta.url), {
+    type: "module",
+  });
+  worker.onmessage = (e: MessageEvent<Tick>) => onTick(e.data);
+  worker.onerror = () => onError("Playback worker failed");
+  worker.onmessageerror = () => onError("Playback worker communication failed");
+  worker.postMessage(request);
+  return {
+    receive: (message: ClockRequest) => worker.postMessage(message),
+    stop: () => worker.terminate(),
+  };
+}
+
+const DELIVERY_ERROR = "Motor command delivery delayed more than 250 ms";
 const SCHEDULE_EPSILON_MS = 1e-6;
 type CommandState = {
   timeMs: number;
   throttle: number;
   requestedOutputs: number[];
+  issuedMs: number;
   delivery: Promise<number[] | undefined>;
 };
 export class RunController {
   private timer?: ReturnType<typeof setTimeout>;
   private halted = false;
-  private started = 0;
+  private clock?: ReturnType<typeof startPlayback>;
+  private lastCommand = 0;
+  private started?: number;
   private lastTelemetry = 0;
   private commandTime = 0;
-  private sampling = false;
+
   private saveChain = Promise.resolve();
   private stopping?: Promise<void>;
   private lastSave = 0;
@@ -26,11 +67,8 @@ export class RunController {
   private throttle = 0;
   private outputs: number[] = [];
   private transmitted: number[] = [];
-  private boundaries: number[] = [];
-  private nextBoundaryCommand = 0;
-  private nextBoundarySample = 0;
-  private nextGridCommandAt = 0;
-  private nextGridSampleSlot = 0;
+  private pendingCommands = new Set<number>();
+  private pendingSamples = new Set<number>();
   private commands: CommandState[] = [];
   readonly run: Run;
   constructor(
@@ -39,23 +77,30 @@ export class RunController {
     selected: number[],
     notes: string,
     private update: (r: Run, status: string) => void,
-    private sampleRateHz = 20,
+    private sampleRateHz = DEFAULT_LOG_HZ,
   ) {
     this.sampleRateHz = Number.isFinite(sampleRateHz)
       ? Math.min(
-          MAX_LOG_RATE_HZ,
-          Math.max(MIN_LOG_RATE_HZ, Math.round(sampleRateHz / 5) * 5),
+          MAX_LOG_HZ,
+          Math.max(
+            MIN_LOG_HZ,
+            Math.round(sampleRateHz / LOG_STEP_HZ) * LOG_STEP_HZ,
+          ),
         )
-      : 20;
+      : DEFAULT_LOG_HZ;
     if (
       !selected.length ||
-      selected.some((i) => i < 0 || i >= device.identity.motorCount)
+      selected.some(
+        (i) => !Number.isInteger(i) || i < 0 || i >= device.identity.motorCount,
+      )
     )
       throw Error("Select at least one valid motor");
     const validatedProfile = validateProfile(profile);
-    this.boundaries = [
-      ...new Set(validatedProfile.points.map((point) => point.timeMs)),
-    ].filter((timeMs) => timeMs < duration(validatedProfile));
+    this.pendingCommands = new Set(
+      validatedProfile.points.map((point) => point.timeMs),
+    );
+    this.pendingCommands.delete(duration(validatedProfile));
+    this.pendingSamples = new Set(this.pendingCommands);
     this.outputs = Array(device.identity.motorCount).fill(1000);
     this.transmitted = [...this.outputs];
     this.run = {
@@ -67,6 +112,13 @@ export class RunController {
       profile: validatedProfile,
       selected: [...selected],
       sampleRateHz: this.sampleRateHz,
+      playback: {
+        clock: "worker",
+        commandHz: COMMAND_HZ,
+        commandCount: 0,
+        maxCommandDelayMs: 0,
+      },
+      meterSettings: structuredClone(device.meterSettings),
       identity: { ...device.identity },
       calibration: device.calibration ? { ...device.calibration } : undefined,
       notes,
@@ -123,71 +175,25 @@ export class RunController {
         await this.device.stop();
         return;
       }
-      this.run.startedAt = new Date().toISOString();
-      this.tick(true);
+      this.timer = setTimeout(
+        () => void this.stop("Playback worker startup timed out"),
+        3000,
+      );
+      this.clock = startPlayback(
+        this.run.profile,
+        this.sampleRateHz,
+        this.tick,
+        (reason) => void this.stop(reason),
+      );
     } catch (e) {
       await this.stop(String(e));
     }
   }
 
-  private boundaryTime(index: number) {
-    return this.boundaries[index] ?? Infinity;
-  }
-  private nextCommandTime() {
-    return Math.min(
-      this.nextGridCommandAt,
-      this.boundaryTime(this.nextBoundaryCommand),
-    );
-  }
-  private nextGridSampleAt() {
-    return (this.nextGridSampleSlot * 1000) / this.sampleRateHz;
-  }
-  private nextSampleTime() {
-    return Math.min(
-      this.nextGridSampleAt(),
-      this.boundaryTime(this.nextBoundarySample),
-    );
-  }
-  private consumeCommand(scheduledAt: number) {
-    if (Math.abs(this.nextGridCommandAt - scheduledAt) <= SCHEDULE_EPSILON_MS)
-      this.nextGridCommandAt += COMMAND_INTERVAL_MS;
-    const boundary = this.boundaryTime(this.nextBoundaryCommand);
-    if (Math.abs(boundary - scheduledAt) <= SCHEDULE_EPSILON_MS)
-      this.nextBoundaryCommand++;
-  }
-  private consumeSample(scheduledAt: number) {
-    if (Math.abs(this.nextGridSampleAt() - scheduledAt) <= SCHEDULE_EPSILON_MS)
-      this.nextGridSampleSlot++;
-    const boundary = this.boundaryTime(this.nextBoundarySample);
-    if (Math.abs(boundary - scheduledAt) <= SCHEDULE_EPSILON_MS)
-      this.nextBoundarySample++;
-  }
-  // A slow callback must not create a burst of stale commands or samples.
-  // Regular grid slots are skipped, but profile boundaries remain required.
-  private skipMissedGridCommands(elapsed: number) {
-    const boundary = this.boundaryTime(this.nextBoundaryCommand);
-    while (this.nextGridCommandAt <= elapsed + SCHEDULE_EPSILON_MS) {
-      if (
-        boundary <= elapsed + SCHEDULE_EPSILON_MS &&
-        boundary <= this.nextGridCommandAt + SCHEDULE_EPSILON_MS
-      )
-        break;
-      this.nextGridCommandAt += COMMAND_INTERVAL_MS;
-    }
-  }
-  private skipMissedGridSamples(elapsed: number, graceMs = 0) {
-    const boundary = this.boundaryTime(this.nextBoundarySample);
-    while (this.nextGridSampleAt() + graceMs <= elapsed + SCHEDULE_EPSILON_MS) {
-      if (
-        boundary <= elapsed + SCHEDULE_EPSILON_MS &&
-        boundary <= this.nextGridSampleAt() + SCHEDULE_EPSILON_MS
-      )
-        break;
-      this.nextGridSampleSlot++;
-    }
-  }
-  private dispatchCommand(timeMs: number) {
-    const { throttle, output } = evaluate(this.run.profile, timeMs);
+  private dispatchCommand(
+    { timeMs, throttle, output }: Command,
+    issuedMs: number,
+  ) {
     this.commandTime = timeMs;
     this.throttle = throttle;
     const outputs = (this.outputs = Array.from(
@@ -197,7 +203,18 @@ export class RunController {
     const requestedOutputs = [...outputs];
     const delivery = this.device.motors(outputs).then(
       (sent) => {
-        if (this.halted || sent === false) return undefined;
+        if (this.halted) return undefined;
+        if (sent === false) {
+          void this.stop("Motor command was not delivered");
+          return undefined;
+        }
+        this.pendingCommands.delete(timeMs);
+        const playback = this.run.playback!;
+        playback.commandCount++;
+        playback.maxCommandDelayMs = Math.max(
+          playback.maxCommandDelayMs,
+          issuedMs - timeMs,
+        );
         this.transmitted = [...outputs];
         return [...outputs];
       },
@@ -211,84 +228,96 @@ export class RunController {
       throttle,
       requestedOutputs,
       delivery,
+      issuedMs,
     });
+    return delivery;
   }
   private commandAt(timeMs: number) {
     for (let i = this.commands.length - 1; i >= 0; i--)
       if (this.commands[i].timeMs <= timeMs + SCHEDULE_EPSILON_MS)
         return this.commands[i];
   }
-  private armTimer() {
-    if (this.halted) return;
-    clearTimeout(this.timer);
-    const elapsed = performance.now() - this.started;
-    const end = duration(this.run.profile);
-    // A required sample may still be finishing at the profile endpoint.
-    // Its completion re-arms the timer and completes the run.
-    if (this.sampling && elapsed >= end) return;
-    const sampleAt = this.sampling ? Infinity : this.nextSampleTime();
-    const due = Math.min(end, this.nextCommandTime(), sampleAt);
-    this.timer = setTimeout(this.tick, Math.max(0, Math.ceil(due - elapsed)));
-  }
-
-  // Motor commands, steady-rate logs and profile boundaries share one
-  // monotonic logical clock. A profile point always gets its own command and
-  // sample at the exact point time, even when the regular log grid misses it.
-  private tick = (first = false) => {
-    if (this.halted) return;
+  // Enforce these deadlines independently of worker messages and serial reads.
+  private checkDeadline = () => {
+    if (this.halted || this.started === undefined) return false;
     const now = performance.now();
-    if (first) {
-      this.started = this.lastTelemetry = this.lastSave = now;
-      this.nextGridCommandAt = 0;
-      this.nextGridSampleSlot = 0;
-      this.nextBoundaryCommand = 0;
-      this.nextBoundarySample = 0;
-      this.commands = [];
-    }
-    const elapsed = now - this.started;
-    const commandAt = this.nextCommandTime();
-    const end = duration(this.run.profile);
-    if (elapsed < end && elapsed - commandAt > 250) {
-      void this.stop("Motor command delivery delayed more than 250 ms");
-      return;
-    }
-    if (now - this.lastTelemetry > 500) {
+    const remaining = duration(this.run.profile) - (now - this.started);
+    if (now - this.lastCommand > 250) void this.stop(DELIVERY_ERROR);
+    else if (now - this.lastTelemetry > 500)
       void this.stop("Telemetry stale for more than 500 ms");
+    else if (remaining <= 0) {
+      const missed =
+        this.pendingCommands.size > 0 || this.pendingSamples.size > 0;
+      void this.stop(
+        missed ? "Missed profile boundary" : "Profile complete",
+        !missed,
+      );
+    } else {
+      clearTimeout(this.timer);
+      this.timer = setTimeout(
+        this.checkDeadline,
+        Math.ceil(
+          Math.min(
+            remaining,
+            251 - (now - this.lastCommand),
+            501 - (now - this.lastTelemetry),
+          ),
+        ),
+      );
+      return true;
+    }
+    return false;
+  };
+
+  private tick = ({ origin, command, sampleAt }: Tick) => {
+    if (this.halted) return;
+    if (this.started === undefined) {
+      this.started = origin - performance.timeOrigin;
+      this.run.startedAt = new Date(origin).toISOString();
+      this.lastCommand = this.lastTelemetry = this.lastSave = this.started;
+    }
+    if (!this.checkDeadline()) return;
+    const elapsed = performance.now() - this.started;
+    if (
+      command?.boundary &&
+      this.run.profile.points.some(
+        (p) => p.timeMs > command.timeMs && p.timeMs <= elapsed,
+      )
+    ) {
+      void this.stop("Missed profile boundary");
       return;
     }
-    if (elapsed >= end) {
-      this.skipMissedGridSamples(elapsed);
-      if (this.sampling) return;
-      const boundaryAt = this.boundaryTime(this.nextBoundarySample);
-      if (boundaryAt < end) {
-        this.consumeSample(boundaryAt);
-        this.sampling = true;
-        void this.poll(boundaryAt);
-        return;
+    // A queued message can become obsolete while the page renders. The worker
+    // will advance to the current grid slot when we return its credit.
+    if (
+      command &&
+      !command.boundary &&
+      elapsed - command.timeMs >= COMMAND_PERIOD
+    ) {
+      // A command can expire before the log slot does. Pair that sample with
+      // the last command actually sent, preserving its acquisition delay.
+      if (sampleAt !== undefined) {
+        if (
+          this.pendingSamples.has(sampleAt) ||
+          elapsed - sampleAt < 500 / this.sampleRateHz
+        ) {
+          void this.poll(sampleAt);
+        } else this.clock!.receive({ type: "sampled" });
       }
-      void this.stop("Profile complete", true);
+      this.clock!.receive({ type: "ready" });
       return;
     }
-    if (elapsed + SCHEDULE_EPSILON_MS >= commandAt) {
-      this.dispatchCommand(commandAt);
-      this.consumeCommand(commandAt);
-      this.skipMissedGridCommands(elapsed);
-    }
-    if (!this.sampling) {
-      const sampleAt = this.nextSampleTime();
-      if (elapsed + SCHEDULE_EPSILON_MS < sampleAt) {
-        this.armTimer();
-        return;
-      }
-      this.consumeSample(sampleAt);
-      this.sampling = true;
-      void this.poll(sampleAt);
-    }
-    this.armTimer();
+    if (command) this.lastCommand = performance.now();
+    const delivery = command
+      ? this.dispatchCommand(command, elapsed)
+      : undefined;
+    if (sampleAt !== undefined) void this.poll(sampleAt);
+    void Promise.resolve(delivery).then(() => {
+      if (!this.halted) this.clock!.receive({ type: "ready" });
+    });
   };
 
   private async poll(sampleTime: number) {
-    const scheduledAt = this.started + sampleTime;
     const command = this.commandAt(sampleTime);
     const commandTimeMs = command?.timeMs ?? this.commandTime;
     const sampleThrottle = command?.throttle ?? this.throttle;
@@ -312,7 +341,11 @@ export class RunController {
         return;
       }
       this.lastTelemetry = now;
-      const acquiredTimeMs = now - this.started;
+      const acquiredTimeMs = now - this.started!;
+      if (acquiredTimeMs >= duration(this.run.profile)) {
+        this.checkDeadline();
+        return;
+      }
       const latencyMs = acquiredTimeMs - sampleTime;
       const sourceTime = (ageMs: number | undefined) =>
         ageMs === undefined ? undefined : Math.max(0, acquiredTimeMs - ageMs);
@@ -333,31 +366,31 @@ export class RunController {
         motorTelemetryTimeMs: sourceTime(sourceAgeMs?.motorTelemetry),
         hxTimeMs,
         commandTimeMs,
+        commandIssuedMs: command?.issuedMs,
         throttle: sampleThrottle,
         requestedOutputs,
         outputs,
         fcOutputs: measurement.outputs.length ? measurement.outputs : undefined,
         latencyMs,
       };
-      this.run.samples.push(sample);
-      const achieved = achievedSampleRateHz(this.run.samples);
-      if (achieved !== undefined) this.run.achievedSampleRateHz = achieved;
-      this.update(this.run, "Running");
-      if (now - this.lastSave >= 250) {
-        this.lastSave = now;
-        this.persist();
-      }
+      this.pendingSamples.delete(sampleTime);
+      this.record(sample);
     } catch (e) {
       if (!this.halted) await this.stop(String(e));
       return;
     }
     if (this.halted) return;
-    this.sampling = false;
-    const elapsed = performance.now() - this.started;
-    // A small overrun keeps its slot and starts immediately, charged to
-    // latencyMs, instead of waiting a whole period for the next grid slot.
-    this.skipMissedGridSamples(elapsed, 500 / this.sampleRateHz);
-    this.armTimer();
+    this.clock!.receive({ type: "sampled" });
+  }
+  private record(sample: Sample) {
+    this.run.samples.push(sample);
+    this.run.achievedSampleRateHz = achievedSampleRateHz(this.run.samples);
+    this.update(this.run, "Running");
+    const now = performance.now();
+    if (now - this.lastSave >= 250) {
+      this.lastSave = now;
+      this.persist();
+    }
   }
   private persist() {
     const start = this.savedCount;
@@ -372,6 +405,7 @@ export class RunController {
   stop(reason: string, complete = false): Promise<void> {
     if (this.stopping) return this.stopping;
     this.halted = true;
+    this.clock?.stop();
     clearTimeout(this.timer);
     this.update(this.run, "Stopping outputs…");
     this.stopping = (async () => {

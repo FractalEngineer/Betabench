@@ -40,6 +40,25 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe("serial scheduling and faults", () => {
+  it("surfaces a blocked emergency write and refuses further throttle", async () => {
+    vi.useFakeTimers();
+    const mock = fakePort();
+    const port = {
+      ...mock.port,
+      writable: new WritableStream<Uint8Array>({
+        write: () => new Promise<void>(() => {}),
+      }),
+    } as SerialPort;
+    const link = new SerialLink(port);
+    await link.open();
+    const stop = expect(link.emergency(MSP.SET_MOTOR)).rejects.toThrow(
+      "Cut motor power",
+    );
+    await vi.advanceTimersByTimeAsync(251);
+    await stop;
+    await expect(link.send(MSP.SET_MOTOR)).rejects.toThrow("reconnect");
+    await link.close();
+  });
   it("prioritizes Stop over queued motor values and ignores unrelated responses", async () => {
     const mock = fakePort();
     const link = new SerialLink(mock.port);
@@ -71,7 +90,27 @@ describe("serial scheduling and faults", () => {
     );
     await link.close();
   });
-  it("writes motor commands without waiting for or matching their replies", async () => {
+  it("bounds unacknowledged motor writes and lets emergency stop bypass a blocked writer", async () => {
+    const mock = fakePort();
+    const link = new SerialLink(mock.port);
+    await link.open();
+    await link.send(MSP.SET_MOTOR);
+    const second = link.send(MSP.SET_MOTOR);
+    await expect(link.send(MSP.SET_MOTOR)).rejects.toThrow("in progress");
+    expect(mock.writes).toHaveLength(2);
+    mock.receive(MSP.SET_MOTOR);
+    await second;
+    const third = link.send(MSP.SET_MOTOR);
+    const cancelled = expect(third).rejects.toThrow("Cancelled by stop");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await link.emergency(MSP.SET_MOTOR, new Uint8Array([232, 3]));
+    await cancelled;
+    mock.receive(MSP.SET_MOTOR);
+    await link.close();
+    expect(mock.writes).toHaveLength(4);
+    expect([...mock.writes.at(-1)!.slice(5, 7)]).toEqual([232, 3]);
+  });
+  it("keeps motor acknowledgements independent from telemetry requests", async () => {
     const mock = fakePort();
     const link = new SerialLink(mock.port);
     await link.open();
@@ -158,7 +197,11 @@ describe("stock capability discovery", () => {
       })),
     );
     return {
-      d: new FlightController({ request, send, batch } as unknown as SerialLink),
+      d: new FlightController({
+        request,
+        send,
+        batch,
+      } as unknown as SerialLink),
       request,
       send,
       batch,
@@ -446,11 +489,10 @@ describe("stock capability discovery", () => {
     await expect(d.motors([1100, 1000, 1000, 1000])).resolves.toBe(true);
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][0]).toBe(MSP.SET_MOTOR);
-    expect([...send.mock.calls[0][1]]).toEqual([
-      76, 4, 232, 3, 232, 3, 232, 3,
-    ]);
-    expect(request.mock.calls.some(([command]) => command === MSP.SET_MOTOR))
-      .toBe(false);
+    expect([...send.mock.calls[0][1]]).toEqual([76, 4, 232, 3, 232, 3, 232, 3]);
+    expect(
+      request.mock.calls.some(([command]) => command === MSP.SET_MOTOR),
+    ).toBe(false);
   });
   it.each([17, 18])(
     "uses %i-byte HX711 reads for browser tare, signed calibration and UID persistence",

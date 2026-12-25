@@ -347,6 +347,27 @@ main {
   color: var(--accent);
   border-color: var(--accent);
 }
+.rate-low,
+.rate-hint {
+  color: #ffa347;
+  font-weight: 600;
+}
+.app-shell[data-theme="light"] :is(.rate-low, .rate-hint) {
+  color: #ab4800;
+}
+.rate-hint {
+  display: block;
+  margin-top: 4px;
+}
+.rate-hint button {
+  display: inline;
+  text-decoration: underline;
+  white-space: normal;
+  text-align: left;
+  border: none;
+  padding: 0;
+  background: transparent;
+}
 .section-heading {
   display: flex;
   align-items: center;

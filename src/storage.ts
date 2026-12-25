@@ -149,6 +149,9 @@ export function csv(run: Run) {
     "hx_time_ms",
     "esc_telemetry_invalid_pct",
     "esc_telemetry_rejected",
+    "playback_clock",
+    "command_hz",
+    "command_issued_ms",
   ];
   return [
     head.join(","),
@@ -178,6 +181,9 @@ export function csv(run: Run) {
         s.hxTimeMs,
         s.escTelemetryInvalidPct?.join(";"),
         s.escTelemetryRejected?.join(";"),
+        run.playback?.clock,
+        run.playback?.commandHz,
+        s.commandIssuedMs,
       ]
         .map(quote)
         .join(",");
@@ -208,6 +214,17 @@ export function validateRun(value: unknown): Run {
   )
     throw Error("Invalid run file");
   const profile = validateProfile(r.profile);
+  if (
+    r.playback !== undefined &&
+    (!r.playback ||
+      r.playback.clock !== "worker" ||
+      r.playback.commandHz !== 100 ||
+      !Number.isSafeInteger(r.playback.commandCount) ||
+      r.playback.commandCount < 0 ||
+      !Number.isFinite(r.playback.maxCommandDelayMs) ||
+      r.playback.maxCommandDelayMs < 0)
+  )
+    throw Error("Invalid playback metadata");
   for (const s of r.samples) {
     if (
       !s ||
@@ -222,6 +239,7 @@ export function validateRun(value: unknown): Run {
       throw Error("Invalid measurement");
     for (const key of [
       "acquiredTimeMs",
+      "commandIssuedMs",
       "voltage",
       "current",
       "power",
@@ -238,7 +256,7 @@ export function validateRun(value: unknown): Run {
       if (
         s[key] !== undefined &&
         (!Array.isArray(s[key]) ||
-          !s[key].every((n) => n === undefined || Number.isFinite(n)))
+          !s[key].every((n) => n == null || Number.isFinite(n)))
       )
         throw Error("Invalid motor telemetry");
     if (
@@ -258,7 +276,11 @@ export function validateRun(value: unknown): Run {
     )
       throw Error("Invalid ESC telemetry status");
   }
-  return { ...structuredClone(r), profile };
+  const copy = structuredClone(r);
+  for (const sample of copy.samples)
+    for (const key of ["rpm", "escTemperature"] as const)
+      if (sample[key]) sample[key] = sample[key].map((n) => n ?? undefined);
+  return { ...copy, profile };
 }
 
 export async function loadCalibration(uid: string) {

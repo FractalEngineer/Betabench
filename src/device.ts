@@ -62,6 +62,8 @@ export class SerialLink {
   private closed = false;
   private faulted = false;
   private reading?: Promise<void>;
+  private motorPending = 0;
+  private motorWaiter?: (error?: Error) => void;
   // While a CLI session owns the port, raw text replaces MSP request/response
   // framing; anything sent as an MSP frame would be typed into the CLI instead.
   private rawSink?: (text: string) => void;
@@ -89,6 +91,15 @@ export class SerialLink {
           continue;
         }
         for (const f of this.parser.feed(value!)) {
+          if (f.command === MSP.SET_MOTOR && this.motorPending) {
+            this.motorPending--;
+            if (f.error) {
+              this.fail(new Unsupported("FC rejected motor outputs"));
+              continue;
+            }
+            this.motorWaiter?.();
+            continue;
+          }
           const job = this.active;
           if (!job) continue;
           if (job.kind === "batch") {
@@ -229,25 +240,66 @@ export class SerialLink {
       this.fail(e instanceof Error ? e : Error(String(e)));
     }
   }
-  // Motor outputs are idempotent state updates, so the command stream does not
-  // need to wait for an acknowledgement. A 50 Hz command grid that awaited
-  // every reply occupied the single in-flight slot and starved telemetry
-  // requests. Writes stay in FIFO order with queued requests; replies are
-  // ignored by readLoop.
+  // A stalled OS write can block even an emergency frame. Fail visibly and
+  // require a reconnect. The queued zero must remain the last write.
+  private async writeMotorFrame(bytes: Uint8Array) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.writer!.write(bytes),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () =>
+              reject(
+                Error("Motor write timed out. Cut motor power and reconnect"),
+              ),
+            250,
+          );
+        }),
+      ]);
+    } catch (e) {
+      if (!this.faulted) this.fail(e instanceof Error ? e : Error(String(e)));
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  // Keep the telemetry request slot free. Allow at most two unacknowledged
+  // motor writes so a slow FC cannot accumulate an entire ramp ahead of Stop.
   async send(command: number, payload: Uint8Array = new Uint8Array()) {
     if (this.rawSink)
       throw Error("The flight controller CLI is open; close it first");
     if (this.closed || this.faulted)
       throw Error("Serial port closed or failed; reconnect required");
-    try {
-      await this.writer!.write(frame(command, payload));
-    } catch (e) {
-      this.fail(e instanceof Error ? e : Error(String(e)));
-      throw e;
+    const motor = command === MSP.SET_MOTOR;
+    if (motor) {
+      if (this.motorPending >= 2)
+        throw Error("Motor write already in progress");
+      this.motorPending++;
     }
+    await this.writeMotorFrame(frame(command, payload));
+    if (motor && this.motorPending >= 2) {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => this.fail(Error("Motor acknowledgement timed out")),
+          200,
+        );
+        this.motorWaiter = (error) => {
+          clearTimeout(timer);
+          this.motorWaiter = undefined;
+          if (error) reject(error);
+          else resolve();
+        };
+      });
+    }
+  }
+  private cancelMotorWrites(error: Error) {
+    this.motorPending = 0;
+    this.motorWaiter?.(error);
   }
   private fail(error: Error) {
     this.faulted = true;
+    this.cancelMotorWrites(error);
     clearTimeout(this.timer);
     this.active?.reject(error);
     this.active = undefined;
@@ -257,11 +309,14 @@ export class SerialLink {
   }
   async emergency(command: number, payload: Uint8Array = new Uint8Array()) {
     if (this.rawSink) throw Error("The flight controller CLI is open");
+    this.cancelMotorWrites(Error("Cancelled by stop"));
     for (const job of this.queue) job.reject(Error("Cancelled by stop"));
     this.queue = [];
-    if (!this.closed) await this.writer?.write(frame(command, payload));
+    if (this.closed) throw Error("Serial port closed");
+    await this.writeMotorFrame(frame(command, payload));
   }
   private cancel(error: Error) {
+    this.cancelMotorWrites(error);
     clearTimeout(this.timer);
     this.active?.reject(error);
     this.active = undefined;

@@ -162,9 +162,11 @@ resources** releases the selected pins and writes `HX711_SCK` and
 the new assignments are active. If the FC has custom remaps, use a matching
 custom resource dump rather than trusting target defaults.
 
-Betaflight's default serial task runs at 100 Hz. A 50 Hz sample can require
-battery, HX711, arming-status, and occasional motor-telemetry replies, so the
-default task does not have enough service slots for every packet. Select
+Betaflight's default serial task runs at 100 Hz. Motor commands alone target
+100 Hz. Add one battery request and an optional HX711 request per sample,
+up to 10 ESC telemetry requests per second and one arming check per second.
+With all sources enabled that gives up to 161 requests/s at 25 Hz logging
+and 211 at 50 Hz, before extra profile points. Select **Calibration** →
 **Serial task 500 Hz** or run:
 
 ```text
@@ -176,8 +178,10 @@ Reboot after saving. At 50 Hz logging, 500 Hz is the bench-tested setting.
 Betaflight permits values from 100 to 2000 Hz, but a higher number is not a
 promise that the F405, USB link, or browser can sustain the full workload.
 This setting is the FC's serial service-task rate, not a UART baud rate.
-Use 20 Hz when 50 Hz is not needed. The app defaults to 20 Hz, supports
-10–50 Hz in 5 Hz steps, and displays the achieved rate after a run.
+The app defaults to 25 Hz and remembers a valid selection from 5–50 Hz in
+5 Hz steps. A completed run with missing slots or a low displayed logging rate
+shows the rate in orange. The adjacent link focuses **Serial task 500 Hz**.
+Applying and saving the change requires an explicit action.
 
 ### Battery voltage and current low-pass filters
 
@@ -246,7 +250,7 @@ and calibration live in browser storage; export anything that matters.
 
 Choose the profile, select the active motor outputs, give the run useful
 equipment and firmware notes, choose a log rate, and enable the outputs for
-this run. The default log rate is 20 Hz. The rate slider covers 10–50 Hz, and
+this run. The default log rate is 25 Hz. The rate slider covers 5–50 Hz, and
 the app displays the expected sample count for the current profile.
 
 The sequence for **Run profile** is:
@@ -256,12 +260,13 @@ The sequence for **Run profile** is:
 2. A three-second countdown.
 3. Device preflight, arming inhibition, an initial idle measurement, and a
    short chart warm-up.
-4. Playback starts from one monotonic run clock.
-5. Motor commands and steady-rate samples follow the profile. Every distinct
-   profile point gets an exact command and sample; regular grid samples fill
-   in between.
-6. The profile ends with its Stop command, or the run is stopped by the
-   operator/error path.
+4. A Web Worker schedules 100 Hz motor commands and the selected log rate
+   from one monotonic clock. The page sends standard MSP commands over Web
+   Serial. Playback requires no firmware modification.
+5. Each distinct point before the end has a required logical command and
+   sample. Late regular commands are skipped to avoid a burst of old values.
+6. Stop takes priority over unfinished reads at the endpoint. A missed
+   required boundary aborts the run.
 
 Arming inhibition is requested for the bench run, and the FC must remain
 disarmed. A hidden page, delayed command, stale telemetry, serial failure, or
@@ -285,14 +290,15 @@ the wheel is ignored until that slider is focused.
 Each sample has a scheduled logical time `t`. A profile-synchronous run uses
 one `performance.now()` origin after preflight and chart warm-up.
 
-The log separates four timing ideas:
+The log records separate times for scheduling and acquisition.
 
 - `t` is the scheduled playback slot.
 - `commandTimeMs` identifies the profile time paired with the sample.
+- `commandIssuedMs` records when the page initiated that motor write.
 - `acquiredTimeMs` is when the measurement transaction actually completed.
 - `latencyMs` is `acquiredTimeMs - t`.
 
-A small overrun up to half a sample period keeps its original grid slot and is
+A small overrun under half a sample period keeps its original grid slot and is
 charged to `latencyMs`. A larger overrun skips the missed regular slot. Profile
 boundary points are still retained.
 
@@ -301,8 +307,9 @@ telemetry is requested at up to 10 Hz and its last valid reading is held
 between polls. Arming status is checked about once per second. The MSP
 requests belonging to one sample are batched into one USB write and their
 replies are matched by command, so one sample does not pay a separate USB
-round trip for every sensor. Motor output writes are not acknowledged; the
-command grid is kept on schedule rather than waiting for a reply.
+round trip for every sensor. The app tracks motor replies independently of sensor reads.
+At most two motor commands can await acknowledgement. Stop bypasses
+this limit and checks FC output readback.
 
 Each source retains its own timestamp:
 
@@ -319,8 +326,11 @@ The charts plot each series on its applicable source time. CSV exports include
 A run records its achieved sample rate from the acquisition timestamps and
 shows the longest gap between consecutive samples. The achieved rate can be
 lower than the requested rate when the serial task, USB link, or browser
-cannot service every slot. Browser scheduling targets at most 50 Hz and is not
-a real-time control guarantee.
+cannot service every slot. History shows the number of completed command writes
+against the planned count. The JSON `playback` field also reports the maximum
+dispatch delay among those commands. USB latency, page stalls and FC timing
+can all affect delivery. The application cannot measure when the ESC acted
+on a command. Keep a physical power cutoff available.
 
 ### Sensor validity
 
@@ -391,7 +401,7 @@ mechanical delay, and display calculation.
 
 | Finding | What it means in practice |
 | --- | --- |
-| Serial capacity is part of the measurement setup. | A 50 Hz sample contains several MSP requests. The default 100 Hz serial task handles one MSP command per service tick and is not enough for the full 50 Hz workload. The tested solutions were batching sample requests, not waiting for motor-command acknowledgements, and selecting a 500 Hz serial task. Achieved rate and longest gap are recorded because a requested rate is not a guarantee. |
+| Serial capacity is part of the measurement setup. | A 50 Hz sample contains several MSP requests. The default 100 Hz serial task handles one MSP command per service tick and is not enough for the full 50 Hz workload. Batch sample requests, limit outstanding motor writes and select a 500 Hz serial task where supported. Achieved rate and longest gap are recorded because a requested rate is not a guarantee. |
 | Current-meter roughness can originate before Betaflight's filter. | A slow `ibat_lpf_period` smooths an already poor signal. On the tested AIO, C29 (100 nF) was identified in the schematic directly from the INA186 output to ground, far above the amplifier's roughly 1 nF direct-capacitive-load limit. Removing C29 improved the reading, and a series-isolated RC filter improved it further. The amplifier datasheet and the actual board population matter more than a board's published schematic. |
 | The fixed Betaflight current filter cannot explain a ramp-specific zero plateau by itself. | The default `ibat_lpf_period=10` is about a 1 Hz PT1 filter, so it adds a repeatable delay to every step. Historical runs showed the first two ramps tracking and a later ramp staying at zero while voltage was already sagging, with varying onset delays. That pattern points to a sensor, output-stage, supply, ADC, or recovery problem and requires a scope at the amplifier output and ADC input. A software filter setting alone does not explain it. |
 | Load-cell timing has a physical floor. | HX711 conversions take about 90 ms at 10 SPS and are faster at 80 SPS when supported. Source timestamps align the samples, but mechanical thrust still lags electrical current and RPM. A stiff guided mount and a higher HX711 rate reduce the lag; firmware timing cannot eliminate it. |
@@ -433,7 +443,7 @@ Before changing several things at once:
 | --- | --- | --- | --- |
 | The FC port is not listed | Another application owns the port; charge-only cable; bad hub or port; browser not supported; permissions | Close Betaflight Configurator and other serial tools. Try the direct USB port with a known data cable. Use desktop Chrome or Edge. | Use one owner of the port. Reconnect the FC and select the port again. Remove hubs and retry with a short data cable. |
 | The connection drops during a run | Loose USB connector or cable, insufficient USB power, motor-current brownout/EMI, hub or extension | Wiggle-test the connector with motors stopped. Check whether the FC resets only under ramp load. Try a different direct USB port/cable. | Secure the connector, use a short direct cable, isolate or improve the FC supply, and reroute power/ground wiring away from USB. Keep a power cutoff available. |
-| 50 Hz logs show gaps or a lower achieved rate | Default 100 Hz serial task, USB latency, browser hidden, too many requests, CPU overload | Read the reported achieved rate and longest gap. Inspect `serial_update_rate_hz`, page visibility, CLI state, and enabled hardware. | Set `serial_update_rate_hz=500`, save, and reboot. Keep the page visible. Use 20 Hz when 50 Hz is unnecessary. Do not assume 2000 Hz is sustainable on an F405. |
+| 50 Hz logs show gaps or a lower achieved rate | Default 100 Hz serial task, USB latency, browser hidden, too many requests, CPU overload | Read the reported achieved rate and longest gap. Inspect `serial_update_rate_hz`, page visibility, CLI state, and enabled hardware. | Set `serial_update_rate_hz=500`, save, and reboot. Keep the page visible. Start with 25 Hz logging. Do not assume 2000 Hz is sustainable on an F405. |
 | The FC holds motor output after USB/browser loss | Betaflight older than 2026.12.1; no physical cutoff | Check the FC version on the connection banner. Keep the stand restrained. | Update Betaflight where possible. On older builds never rely on USB loss to stop the motors. Use the physical cutoff. |
 | CLI and live telemetry conflict | Two browser tabs or another program hold the port; CLI pauses telemetry by design | Close other serial owners. Reconnect after closing the CLI. | Use one serial session at a time. Reboot after CLI changes that require it. |
 | The log is fine at idle but becomes unreliable only at high throttle | Current draw causes supply droop or EMI; serial line is electrically unstable under load | Compare with motors stopped. Check FC 5 V/BEC and battery connector during the ramp. Inspect for reset flags or USB re-enumeration. | Fix the power path and grounding first: connector, leads, BEC, local decoupling. Do not mask it by lowering the log rate. |
@@ -506,8 +516,8 @@ Use this sequence whenever a board, sensor, harness, or firmware changes:
    the amplifier side.
 6. Connect the FC over direct USB, close other serial applications, and
    confirm the achieved serial task setting.
-7. Use 20 Hz for setup. Select `serial_update_rate_hz=500` and reboot only if
-   50 Hz will be used.
+7. Start with 25 Hz logging. On supported boards select
+   `serial_update_rate_hz=500`, save and reboot before checking throughput.
 8. Tare the empty load cell, then calibrate with a known mass.
 9. Calibrate voltage and current against an external meter at zero/offset and
    at a meaningful steady load.

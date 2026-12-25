@@ -1,4 +1,58 @@
 import { test, expect } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import type { Run } from "../src/types";
+test("a missed log rate links to the serial option without enabling it", async ({
+  page,
+}) => {
+  await page.goto("");
+  await expect(page.locator(".rate-hint")).toHaveCount(0);
+  await page.locator("input[type=file]").setInputFiles({
+    name: "short.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      JSON.stringify({
+        version: 1,
+        id: "rate",
+        state: "complete",
+        startedAt: new Date().toISOString(),
+        notes: "",
+        selected: [0],
+        identity: {
+          name: "FC",
+          version: "2026.12.1",
+          api: "1.49",
+          motorCount: 1,
+        },
+        profile: {
+          id: "short",
+          version: 2,
+          name: "short",
+          description: "",
+          points: [
+            { id: "a", timeMs: 0, throttle: 0 },
+            { id: "b", timeMs: 200, throttle: 0 },
+          ],
+        },
+        sampleRateHz: 25,
+        samples: [0, 50, 100, 150].map((t) => ({
+          t,
+          throttle: 0,
+          outputs: [1000],
+        })),
+      }),
+    ),
+  });
+  const rate = page.locator(".rate-low");
+  await expect(rate).toHaveText("20.0 Hz achieved");
+  await expect(page.locator(".rate-hint")).toContainText(
+    "Recorded 4 of 5 samples",
+  );
+  await expect(rate).toHaveCSS("color", "rgb(255, 163, 71)");
+  await page.getByRole("button", { name: /Raise the serial/ }).click();
+  const option = page.getByLabel("Serial task 500 Hz");
+  await expect(option).toBeFocused();
+  await expect(option).not.toBeChecked();
+});
 test("simulator, profile editing, run, history, calibration and exports", async ({
   page,
 }) => {
@@ -20,9 +74,9 @@ test("simulator, profile editing, run, history, calibration and exports", async 
   );
   const logRate = page.getByLabel("Log rate", { exact: true });
   const sampleCount = page.getByTestId("log-sample-count");
-  await expect(logRate).toHaveValue("20");
-  await expect(sampleCount).toHaveText("560 samples");
-  await expect(logRate).toHaveAttribute("min", "10");
+  await expect(logRate).toHaveValue("25");
+  await expect(sampleCount).toHaveText("700 samples");
+  await expect(logRate).toHaveAttribute("min", "5");
   await expect(logRate).toHaveAttribute("max", "50");
   await expect(logRate).toHaveAttribute("step", "5");
   const preRunTare = page.getByRole("checkbox", {
@@ -37,6 +91,8 @@ test("simulator, profile editing, run, history, calibration and exports", async 
   await expect(logRate).toHaveValue("50");
   await expect(sampleCount).toHaveText("1,400 samples");
   await logRate.press("Home");
+  await expect(sampleCount).toHaveText("140 samples");
+  await logRate.press("ArrowRight");
   await logRate.press("ArrowRight");
   await logRate.press("ArrowRight");
   await expect(logRate).toHaveValue("20");
@@ -55,13 +111,39 @@ test("simulator, profile editing, run, history, calibration and exports", async 
     .fill("Smoke sweep");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await page.getByLabel("Bench is secured and ready.").check();
+  const clock = page.waitForEvent("worker", (worker) =>
+    worker.url().includes("playback.worker"),
+  );
   await page.getByRole("button", { name: /Run profile/ }).click();
+  await clock;
   await expect(page.getByText("Profile complete", { exact: true })).toBeVisible(
     { timeout: 15000 },
   );
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "CSV", exact: true }).click();
   expect((await download).suggestedFilename()).toMatch(/\.csv$/);
+  const json = page.waitForEvent("download");
+  await page.getByRole("button", { name: "JSON", exact: true }).click();
+  const run: Run = JSON.parse(
+    await readFile(await (await json).path(), "utf8"),
+  );
+  expect(run.playback).toMatchObject({ clock: "worker", commandHz: 100 });
+  expect(run.playback!.commandCount).toBeGreaterThan(run.samples.length);
+  expect(run.playback!.commandCount).toBeLessThanOrEqual(100);
+  expect(run.samples.every((s) => Number.isFinite(s.commandIssuedMs))).toBe(
+    true,
+  );
+  expect(run.samples.find((s) => s.t === 500)?.throttle).toBe(100);
+  // A completed run must no longer own the manual stop button.
+  await page.getByLabel("Bench is secured and ready.").check();
+  const slider = page.getByLabel("Motor 1 throttle");
+  await slider.fill("50");
+  await expect(page.locator(".stats")).toContainText("5.67");
+  await page
+    .getByRole("button", { name: "STOP ALL MOTORS", exact: true })
+    .click();
+  await expect(slider).toHaveValue("0");
+  await expect(page.locator(".stats")).toContainText("0.15");
   await page.getByRole("button", { name: "Run history" }).click();
   await expect(page.getByText("complete", { exact: true })).toBeVisible();
   await expect(page.getByText(/Hz achieved/)).toBeVisible();

@@ -53,6 +53,7 @@ export type Sample = {
   t: number;
   acquiredTimeMs?: number;
   batteryTimeMs?: number;
+  commandIssuedMs?: number;
   motorTelemetryTimeMs?: number;
   hxTimeMs?: number;
   fcTime?: number;
@@ -97,6 +98,13 @@ export type Run = {
   selected: number[];
   sampleRateHz?: number;
   achievedSampleRateHz?: number;
+  playback?: {
+    clock: "worker";
+    commandHz: number;
+    commandCount: number;
+    maxCommandDelayMs: number;
+  };
+  meterSettings?: MeterSettings;
   identity: Identity;
   calibration?: Calibration;
   notes: string;

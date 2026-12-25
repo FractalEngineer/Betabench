@@ -12,7 +12,16 @@ import {
   voltageScaleFromReading,
   type LoadUnit,
 } from "./calibration";
-import { Fragment, lazy, Suspense, useEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  lazy,
+  memo,
+  startTransition,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   Activity,
   ArrowDownToLine,
@@ -51,11 +60,20 @@ import { presets, duplicate, duration, validateProfile } from "./profiles";
 import { FlightController, SerialLink, Simulator } from "./device";
 import { RunController } from "./runner";
 import { store, download, csv, exportFilename, validateRun } from "./storage";
-import { ProfileEditor } from "./ProfileEditor";
+import { ProfileEditor as Editor } from "./ProfileEditor";
 import { ComboBox } from "./ComboBox";
 import { MotorThrottleSlider } from "./MotorThrottleSlider";
 import { summarizeRun } from "./summary";
-import { expectedSampleCount, sampleAcquiredMs } from "./timing";
+import { COMMAND_HZ } from "./playback";
+import {
+  DEFAULT_LOG_HZ,
+  MIN_LOG_HZ,
+  MAX_LOG_HZ,
+  LOG_STEP_HZ,
+  expectedSampleCount,
+  sampleAcquiredMs,
+  missedLogRate,
+} from "./timing";
 
 const ResourceSetup = lazy(() =>
   import("./ResourceSetup").then((m) => ({ default: m.ResourceSetup })),
@@ -68,6 +86,9 @@ const LIVE_LIMIT = 4000;
 // Recharts is the heaviest main-thread work. Active recordings use a lightweight
 // canvas plot so 50 Hz USB polling is not blocked by chart repaints.
 const RUN_RENDER_INTERVAL_MS = 200;
+// The editor can contain hundreds of point controls. Its props remain
+// unchanged during playback, so leave it out of telemetry repaints.
+const ProfileEditor = memo(Editor);
 type CliLine = { kind: "in" | "out" | "error"; text: string };
 const CLI_LOG_LIMIT = 600;
 // The CLI echoes what we type, so the raw session text is shown as-is, the way a
@@ -136,9 +157,14 @@ export default function App() {
   );
   const [logRateHz, setLogRateHz] = useState(() => {
     const saved = Number(localStorage.getItem("log-rate-hz"));
-    return saved >= 10 && saved <= 50 && saved % 5 === 0 ? saved : 20;
+    return saved >= MIN_LOG_HZ &&
+      saved <= MAX_LOG_HZ &&
+      saved % LOG_STEP_HZ === 0
+      ? saved
+      : DEFAULT_LOG_HZ;
   });
   const [tareBeforeRun, setTareBeforeRun] = useState(true);
+  const [focusSerial, setFocusSerial] = useState(false);
   const [mass, setMass] = useState(100);
   const [massDirty, setMassDirty] = useState(false);
   const [measuredVoltage, setMeasuredVoltage] = useState("");
@@ -152,6 +178,7 @@ export default function App() {
   const liveStart = useRef<number | undefined>(undefined);
   const manualRef = useRef<number[]>([]);
   const manualArmed = useRef(false);
+  const manualGeneration = useRef(0);
   const manualChain = useRef<Promise<void>>(Promise.resolve());
   const cliRef = useRef<CliSession | undefined>(undefined);
   const input = useRef<HTMLInputElement>(null);
@@ -200,14 +227,16 @@ export default function App() {
     deviceRef.current = device;
   }, [device]);
   useEffect(() => {
-    const stop = () => {
-      if (!document.hidden) return;
-      pendingStart.current?.abort("Page hidden");
-      void controller.current?.stop("Page hidden");
-    };
     const unload = () => {
       pendingStart.current?.abort("Page hidden");
-      void deviceRef.current?.stop();
+      if (controller.current) void controller.current.stop("Page hidden");
+      else if (manualArmed.current || manualRef.current.some(Boolean)) {
+        setEnabled(false);
+        void releaseManual().catch((e) => setError(String(e)));
+      }
+    };
+    const stop = () => {
+      if (document.hidden) unload();
     };
     document.addEventListener("visibilitychange", stop);
     window.addEventListener("pagehide", unload);
@@ -224,6 +253,7 @@ export default function App() {
     setHeld(undefined);
     liveStart.current = undefined;
     manualArmed.current = false;
+    manualGeneration.current++;
     cliRef.current = undefined;
     setCliOpen(false);
     if (!device) return;
@@ -263,7 +293,10 @@ export default function App() {
           } catch (e) {
             if (!cancelled) {
               setError(String(e));
-              await device.stop().catch(() => {});
+              setEnabled(false);
+              if (controller.current) await controller.current.stop(String(e));
+              else if (device === deviceRef.current)
+                await releaseManual().catch(() => {});
               return;
             }
           }
@@ -324,6 +357,16 @@ export default function App() {
         cliRef.current = undefined;
         setCliOpen(false);
         if (controller.current) void controller.current.stop(e.message);
+        else if (
+          deviceRef.current === d &&
+          (manualArmed.current || manualRef.current.some(Boolean))
+        ) {
+          void releaseManual().catch((error) =>
+            setError(
+              `${e.message}. Stop unconfirmed. Cut motor power. ${error}`,
+            ),
+          );
+        }
       };
       setDevice(d);
       setStatus("Flight controller connected");
@@ -385,15 +428,24 @@ export default function App() {
               setLive([]);
               setHeld(undefined);
             }
-            setActiveRun({ ...run, samples: [...run.samples] });
-            setStatus(message);
-            setSample(run.samples.at(-1) ?? {});
+            const render = () => {
+              setActiveRun(
+                run.state === "running"
+                  ? { ...run, samples: [...run.samples] }
+                  : run,
+              );
+              setStatus(message);
+              setSample(run.samples.at(-1) ?? {});
+            };
+            if (message === "Running") startTransition(render);
+            else render();
           }
           if (run.state !== "running") {
+            if (controller.current === c) controller.current = undefined;
             runningRef.current = false;
             setRunning(false);
             setEnabled(false);
-            setHeld([...run.samples]);
+            setHeld(run.samples);
           }
         },
         logRateHz,
@@ -425,8 +477,8 @@ export default function App() {
       setRuns(await store.runs());
     } else
       await action(async () => {
-        await releaseManual();
         setEnabled(false);
+        await releaseManual();
         setStatus("Outputs stopped");
       });
   }
@@ -465,8 +517,7 @@ export default function App() {
       setStatus("Imported successfully");
     });
   }
-  // Slider writes are queued so arming always precedes the first motor value
-  // and a released session can never be followed by a stale write.
+  // A release invalidates even writes already waiting for begin().
   function queueManual(task: () => Promise<void>) {
     manualChain.current = manualChain.current
       .then(task)
@@ -485,13 +536,31 @@ export default function App() {
     const outputs = next.map((value) =>
       value <= 0 ? 1000 : 1001 + Math.round((value * 999) / 100),
     );
+    const generation = manualGeneration.current;
     void queueManual(async () => {
-      if (target !== deviceRef.current) return;
+      if (
+        target !== deviceRef.current ||
+        generation !== manualGeneration.current
+      )
+        return;
       if (!manualArmed.current) {
         await target.begin();
+        if (
+          target !== deviceRef.current ||
+          generation !== manualGeneration.current
+        )
+          return;
         manualArmed.current = true;
       }
-      await target.motors(outputs);
+      try {
+        await target.motors(outputs);
+      } catch (e) {
+        if (generation !== manualGeneration.current) return;
+        setEnabled(false);
+        await releaseManual();
+        throw e;
+      }
+      if (generation !== manualGeneration.current) return;
       setStatus(
         percent > 0
           ? `Manual M${index + 1} at ${percent}%`
@@ -500,14 +569,13 @@ export default function App() {
     });
   }
   async function releaseManual() {
+    manualGeneration.current++;
     manualArmed.current = false;
     const zeroed = manualRef.current.map(() => 0);
     manualRef.current = zeroed;
     setManual(zeroed);
-    const target = device;
-    await queueManual(async () => {
-      if (target && target === deviceRef.current) await target.stop();
-    });
+    const target = deviceRef.current;
+    if (target) await target.stop();
   }
   function toggleChart() {
     if (running) return;
@@ -688,6 +756,11 @@ export default function App() {
   // The graph follows live telemetry until a run resets it, then holds the
   // recorded sequence until the user resumes.
   const chartSamples = held ?? (running && samples.length > 0 ? samples : live);
+  const rateWarning =
+    held !== undefined &&
+    activeRun &&
+    held === activeRun.samples &&
+    missedLogRate(activeRun);
   const rate =
     chartSamples.length > 1
       ? ((chartSamples.length - 1) * 1000) /
@@ -801,9 +874,29 @@ export default function App() {
   // Anything that talks to the FC has to wait for an open CLI session to close.
   const fcLocked = busy || cliOpen;
   function switchTab(value: typeof tab) {
+    setFocusSerial(false);
     setTab(value);
     if (value === "history" && !runningRef.current)
       void refresh().catch((e) => setError(String(e)));
+  }
+  function serialHint(run: Run) {
+    const planned = expectedSampleCount(run.profile, run.sampleRateHz!);
+    return (
+      <span className="rate-hint">
+        {run.samples.length < planned
+          ? `Recorded ${run.samples.length} of ${planned} samples at the ${run.sampleRateHz} Hz target.`
+          : `${run.sampleRateHz} Hz logging target missed.`}{" "}
+        <button
+          type="button"
+          onClick={() => {
+            switchTab("calibration");
+            setFocusSerial(true);
+          }}
+        >
+          Raise the serial task rate in Calibration → Serial task 500 Hz
+        </button>
+      </span>
+    );
   }
   const stat = (
     title: string,
@@ -1141,9 +1234,9 @@ export default function App() {
                     </span>
                     <input
                       type="range"
-                      min="10"
-                      max="50"
-                      step="5"
+                      min={MIN_LOG_HZ}
+                      max={MAX_LOG_HZ}
+                      step={LOG_STEP_HZ}
                       value={logRateHz}
                       disabled={running}
                       aria-label="Log rate"
@@ -1185,8 +1278,10 @@ export default function App() {
                         disabled={!device || running || fcLocked}
                         onChange={(e) => {
                           setEnabled(e.target.checked);
-                          if (!e.target.checked && manualArmed.current)
-                            void releaseManual();
+                          if (!e.target.checked)
+                            void releaseManual().catch((e) =>
+                              setError(String(e)),
+                            );
                         }}
                       />
                       <span>Bench is secured and ready.</span>
@@ -1213,6 +1308,7 @@ export default function App() {
                     <CircleStop size={16} /> STOP ALL MOTORS
                   </button>
                   <p className="subtle">
+                    Web Worker · {COMMAND_HZ} Hz{" · "}
                     Selected motors share the curve. Other outputs stay stopped.
                   </p>
                   <p className="subtle">
@@ -1284,9 +1380,12 @@ export default function App() {
                     className="telemetry-rate"
                     title="Achieved sample rate and longest interval between consecutive samples in the displayed trace. In live view this is the polling rate; during a run it is the actual logging rate. A gap above the expected period means a sample was delayed or missed."
                   >
-                    {chartSamples.length > 1 ? rate.toFixed(1) : "—"} Hz
+                    <span className={rateWarning ? "rate-low" : undefined}>
+                      {chartSamples.length > 1 ? rate.toFixed(1) : "—"} Hz
+                    </span>{" "}
                     telemetry · longest gap{" "}
                     {chartSamples.length > 1 ? maxGap.toFixed(0) : "—"} ms
+                    {rateWarning && serialHint(activeRun!)}
                   </span>
                 </div>
                 <div
@@ -1571,17 +1670,27 @@ export default function App() {
                               {new Date(r.startedAt).toLocaleString()} · M
                               {r.selected.map((n) => n + 1).join(", M")} ·{" "}
                               {r.samples.length} samples
-                              {r.achievedSampleRateHz !== undefined
-                                ? ` · ${r.achievedSampleRateHz.toFixed(1)} Hz achieved${
-                                    r.sampleRateHz &&
-                                    r.achievedSampleRateHz <
-                                      r.sampleRateHz * 0.9
-                                      ? ` (${r.sampleRateHz} Hz target)`
-                                      : ""
-                                  }`
-                                : r.sampleRateHz
-                                  ? ` · ${r.sampleRateHz} Hz`
-                                  : ""}
+                              {r.achievedSampleRateHz !== undefined ? (
+                                <>
+                                  {" "}
+                                  ·{" "}
+                                  <span
+                                    className={
+                                      missedLogRate(r) ? "rate-low" : undefined
+                                    }
+                                  >
+                                    {r.achievedSampleRateHz.toFixed(1)} Hz
+                                    achieved
+                                  </span>
+                                </>
+                              ) : r.sampleRateHz ? (
+                                ` · ${r.sampleRateHz} Hz target`
+                              ) : (
+                                ""
+                              )}
+                              {r.playback &&
+                                ` · Worker ${r.playback.commandHz} Hz target · ${r.playback.commandCount}/${expectedSampleCount(r.profile, r.playback.commandHz)} commands`}
+                              {missedLogRate(r) && serialHint(r)}
                             </p>
                             <small>
                               {r.notes || r.identity.name} · {r.reason}
@@ -2024,8 +2133,10 @@ export default function App() {
                           disabled={!device || running || fcLocked}
                           onChange={(e) => {
                             setEnabled(e.target.checked);
-                            if (!e.target.checked && manualArmed.current)
-                              void releaseManual();
+                            if (!e.target.checked)
+                              void releaseManual().catch((e) =>
+                                setError(String(e)),
+                              );
                           }}
                         />
                         <span>Bench is secured and ready.</span>
@@ -2064,6 +2175,7 @@ export default function App() {
                 fallback={<section className="panel">Loading targets…</section>}
               >
                 <ResourceSetup
+                  focusSerial={focusSerial}
                   writeCli={
                     device?.transport && !running ? writeResourceCli : undefined
                   }

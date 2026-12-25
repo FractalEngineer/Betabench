@@ -70,7 +70,17 @@ describe("local results", () => {
   it("imports complete JSON snapshots and rejects malformed readings", () => {
     const r = run();
     r.state = "complete";
+    r.samples[0].rpm = [undefined, 5000];
+    r.samples[0].escTemperature = [26, undefined];
+    r.samples[0].commandIssuedMs = 21;
+    r.playback = {
+      clock: "worker",
+      commandHz: 100,
+      commandCount: 1,
+      maxCommandDelayMs: 1,
+    };
     expect(validateRun(JSON.parse(JSON.stringify(r)))).toEqual(r);
+    expect(csv(r)).toContain("playback_clock,command_hz,command_issued_ms");
     r.samples[0].voltage = NaN;
     expect(() => validateRun(r)).toThrow();
   });
