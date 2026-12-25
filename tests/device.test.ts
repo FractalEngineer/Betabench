@@ -40,6 +40,48 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe("serial scheduling and faults", () => {
+  it("pipelines telemetry, keeps batch order and lets Stop bypass outstanding reads", async () => {
+    const mock = fakePort();
+    const link = new SerialLink(mock.port);
+    await link.open();
+    const read = () =>
+      link.batch([{ command: MSP.BATTERY }, { command: MSP.HX_SAMPLE }]);
+    const pending = [read(), read(), read()];
+    await link.emergency(MSP.SET_MOTOR);
+    const verify = link.request(MSP.MOTOR);
+    expect(mock.writes).toHaveLength(4);
+    expect(mock.writes.at(-1)![4]).toBe(MSP.SET_MOTOR);
+    for (let i = 0; i < 3; i++) {
+      mock.receive(MSP.BATTERY, new Uint8Array([i]));
+      mock.receive(MSP.HX_SAMPLE, new Uint8Array([i + 10]));
+    }
+    expect(
+      (await Promise.all(pending)).map((batch) =>
+        batch.map((x) => x.payload[0]),
+      ),
+    ).toEqual([
+      [0, 10],
+      [1, 11],
+      [2, 12],
+    ]);
+    mock.receive(MSP.MOTOR);
+    await verify;
+    await link.close();
+  });
+  it("fails closed when a later batch starts before the first HX reply", async () => {
+    const mock = fakePort();
+    const link = new SerialLink(mock.port);
+    await link.open();
+    const read = () =>
+      link.batch([{ command: MSP.BATTERY }, { command: MSP.HX_SAMPLE }]);
+    const pending = Promise.all(
+      [read(), read()].map((p) => expect(p).rejects.toThrow("out-of-order")),
+    );
+    mock.receive(MSP.BATTERY);
+    mock.receive(MSP.BATTERY);
+    await pending;
+    await link.close();
+  });
   it("surfaces a blocked emergency write and refuses further throttle", async () => {
     vi.useFakeTimers();
     const mock = fakePort();
@@ -603,8 +645,21 @@ describe("battery telemetry and reboot", () => {
       decodeBatteryState(batteryState(1234, 1680, 5000), 0, 1).current,
     ).toBeCloseTo(12.34);
   });
+  it("distinguishes missing cells from a genuine zero current", () => {
+    const payload = batteryState(0, 446);
+    expect(decodeBatteryState(payload, 1, 1).current).toBe(0);
+    payload[0] = 0;
+    payload[8] = 3;
+    expect(decodeBatteryState(payload, 1, 1)).toMatchObject({
+      cellCount: 0,
+      batteryState: 3,
+      current: undefined,
+      reportedCurrent: 0,
+      voltage: 4.46,
+    });
+  });
   it("leaves unconfigured voltage and current sources empty", () => {
-    expect(decodeBatteryState(batteryState(1234, 1680), 0, 0)).toEqual({
+    expect(decodeBatteryState(batteryState(1234, 1680), 0, 0)).toMatchObject({
       voltage: undefined,
       current: undefined,
     });

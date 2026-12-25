@@ -9,13 +9,17 @@ export type Command = ReturnType<typeof evaluate> & {
   boundary: boolean;
 };
 export type Tick = {
-  origin: number;
   command?: Command;
   sampleAt?: number;
 };
 export type ClockRequest =
-  | { type: "start"; profile: Profile; rate: number }
+  | { type: "start"; profile: Profile; rate: number; depth: number }
   | { type: "ready" | "sampled" };
+
+export interface Wakeup {
+  schedule(delayMs: number, callback: () => void): void;
+  cancel(): void;
+}
 
 // Two absolute grids share the same origin. Every distinct pre-end profile
 // point is also a slot. Advancing the index never shifts subsequent deadlines.
@@ -56,11 +60,14 @@ export class PlaybackClock {
   private profile!: Profile;
   private motors!: Grid;
   private samples!: Grid;
-  private samplePeriod = 0;
+  private sampleGrace = 0;
   private waiting = false;
-  private reading = false;
+  private available = 0;
   private stopped = false;
-  constructor(private emit: (tick: Tick) => void) {}
+  constructor(
+    private emit: (tick: Tick) => void,
+    private wakeup?: Wakeup,
+  ) {}
   receive(request: ClockRequest) {
     if (this.stopped) return;
     if (request.type === "start") {
@@ -70,35 +77,38 @@ export class PlaybackClock {
       ].slice(0, -1);
       this.motors = new Grid(COMMAND_HZ, points);
       this.samples = new Grid(request.rate, points);
-      this.samplePeriod = 1000 / request.rate;
+      this.sampleGrace = (request.depth > 1 ? 1000 : 500) / request.rate;
+      this.available = request.depth;
       this.origin = performance.now();
     } else if (request.type === "ready") this.waiting = false;
-    else this.reading = false;
+    else this.available++;
     this.tick();
   }
   stop() {
     this.stopped = true;
+    this.wakeup?.cancel();
     clearTimeout(this.timer);
   }
   private tick = () => {
     if (this.waiting || this.stopped) return;
+    this.wakeup?.cancel();
     clearTimeout(this.timer);
     const elapsed = performance.now() - this.origin;
     const end = duration(this.profile);
     if (elapsed >= end) return; // The page independently enforces the stop deadline.
     this.motors.skipThrough(elapsed - COMMAND_PERIOD);
-    if (!this.reading)
-      this.samples.skipThrough(elapsed - this.samplePeriod / 2);
+    if (this.available) this.samples.skipThrough(elapsed - this.sampleGrace);
     const due = Math.min(
       this.motors.next,
-      this.reading ? Infinity : this.samples.next,
+      this.available ? this.samples.next : Infinity,
     );
     if (due >= end) return;
     if (due > elapsed + EPS) {
-      this.timer = setTimeout(this.tick, Math.ceil(due - elapsed));
+      if (this.wakeup) this.wakeup.schedule(due - elapsed, this.tick);
+      else this.timer = setTimeout(this.tick, Math.ceil(due - elapsed));
       return;
     }
-    const tick: Tick = { origin: performance.timeOrigin + this.origin };
+    const tick: Tick = {};
     if (this.motors.next <= elapsed + EPS) {
       const slot = this.motors.take();
       tick.command = { ...slot, ...evaluate(this.profile, slot.timeMs) };
@@ -106,12 +116,12 @@ export class PlaybackClock {
       this.motors.skipThrough(elapsed);
     }
     if (
-      !this.reading &&
+      this.available > 0 &&
       this.samples.next <= elapsed + EPS &&
       this.samples.next < this.motors.next - EPS
     ) {
       tick.sampleAt = this.samples.take().timeMs;
-      this.reading = true;
+      this.available--;
     }
     this.waiting = true;
     this.emit(tick);

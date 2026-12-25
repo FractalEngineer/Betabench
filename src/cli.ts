@@ -81,6 +81,22 @@ export class CliSession {
     return this.take();
   }
 
+  // An error from Betaflight still ends with a normal CLI prompt. Stop before
+  // saving if a command is unsupported or outside this firmware's range.
+  async saveSettings(commands: string[]) {
+    for (const line of [...commands, "save noreboot"]) {
+      const reply = await this.run(line);
+      const failure = reply.match(
+        /###\s*ERROR[^\r\n]*|unknown command[^\r\n]*/i,
+      );
+      if (failure) {
+        throw Error(
+          `FC rejected "${line}". ${failure[0]} Reboot before saving other changes to discard any partial edits.`,
+        );
+      }
+    }
+  }
+
   // "exit noreboot" leaves the FC running instead of rebooting it. Betaflight
   // keeps arming disabled after that until the next reboot, which the UI states.
   async close(timeoutMs = 2000) {

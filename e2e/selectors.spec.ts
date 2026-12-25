@@ -112,24 +112,78 @@ test("disables selected FC resource consumers with an optional backup", async ({
   await page
     .getByRole("checkbox", { name: "Accelerometer", exact: true })
     .check();
-  await page
-    .getByRole("checkbox", { name: "Serial task 500 Hz", exact: true })
-    .check();
+  const serial = page.getByRole("checkbox", { name: "Serial task (Hz)" });
+  await serial.check();
   await expect(page.locator(".cleanup-command")).toContainText(
     "set acc_hardware = NONE",
   );
-  await expect(page.locator(".cleanup-command")).toContainText(
-    "set serial_update_rate_hz = 500",
+  await expect(page.locator(".cleanup-command")).not.toContainText(
+    "serial_update_rate_hz",
+  );
+  await expect(page.locator(".settings-command")).toHaveText(
+    "set serial_update_rate_hz = 500\nsave noreboot",
   );
   await expect(disable).toBeEnabled();
   await disable.click();
   await expect(
     page.getByText("Bench changes saved. Reboot the FC to apply."),
   ).toBeVisible();
+  await expect(serial).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: "GPS" })).not.toBeChecked();
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Backup diff all" }).click();
   expect((await download).suggestedFilename()).toMatch(/diff-all.*\.txt$/);
   await expect(
     page.getByText("Configuration backup downloaded."),
   ).toBeVisible();
+});
+
+test("FC settings validate whole numbers and save only checked changes", async ({
+  page,
+}) => {
+  await page.goto("");
+  await page.getByRole("button", { name: "Try simulator" }).click();
+  await page.getByRole("button", { name: "Calibration", exact: true }).click();
+  const panel = page.getByRole("region", { name: "FC Features" });
+  const cells = panel.getByLabel("Cell count", { exact: true });
+  const serial = panel.getByLabel("Serial task rate in Hz");
+  const apply = panel.getByRole("button", { name: "Apply settings" });
+  const commands = panel.locator(".settings-command");
+  await expect(cells).toBeDisabled();
+  await expect(serial).toBeDisabled();
+  await expect(apply).toBeDisabled();
+  await panel.getByLabel("GPS").check();
+  await panel.getByLabel("Force battery cell count").check();
+  await expect(commands).toHaveText(
+    "set force_battery_cell_count = 1\nsave noreboot",
+  );
+  for (const value of ["", "-1", "1.5", "25"]) {
+    await cells.fill(value);
+    await expect(apply).toBeDisabled();
+    await expect(commands).toHaveCount(0);
+  }
+  await cells.fill("6");
+  await panel.getByLabel("Serial task (Hz)").check();
+  for (const value of ["", "99", "500.5", "2001"]) {
+    await serial.fill(value);
+    await expect(apply).toBeDisabled();
+  }
+  await serial.fill("1000");
+  await expect(commands).toHaveText(
+    "set force_battery_cell_count = 6\nset serial_update_rate_hz = 1000\nsave noreboot",
+  );
+  const outputs = page.getByLabel("Bench is secured and ready.");
+  await outputs.check();
+  await expect(apply).toBeDisabled();
+  await outputs.uncheck();
+  await apply.click();
+  await expect(panel.getByRole("status")).toContainText("Bench changes saved");
+  await expect(panel.getByLabel("GPS")).toBeChecked();
+  await expect(apply).toBeDisabled();
+  await panel.getByLabel("Force battery cell count").check();
+  await cells.fill("0");
+  await expect(commands).toHaveText(
+    "set force_battery_cell_count = 0\nsave noreboot",
+  );
+  await expect(apply).toBeEnabled();
 });

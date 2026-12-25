@@ -19,6 +19,7 @@ import {
   startTransition,
   Suspense,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -56,6 +57,7 @@ import {
 } from "lucide-react";
 import type { BenchDevice, Profile, Run, Sample } from "./types";
 import { CliSession } from "./cli";
+import { FcFeatures } from "./FcFeatures";
 import { presets, duplicate, duration, validateProfile } from "./profiles";
 import { FlightController, SerialLink, Simulator } from "./device";
 import { RunController } from "./runner";
@@ -66,7 +68,14 @@ import { MotorThrottleSlider } from "./MotorThrottleSlider";
 import { summarizeRun } from "./summary";
 import { COMMAND_HZ } from "./playback";
 import {
+  analysisSamples,
+  clockCorrectionMs,
+  missingBattery,
+  suspectedDropouts,
+} from "./capture";
+import {
   DEFAULT_LOG_HZ,
+  DEV_MAX_LOG_HZ,
   MIN_LOG_HZ,
   MAX_LOG_HZ,
   LOG_STEP_HZ,
@@ -164,6 +173,10 @@ export default function App() {
       : DEFAULT_LOG_HZ;
   });
   const [tareBeforeRun, setTareBeforeRun] = useState(true);
+  // Keep experimental values out of the remembered, normal-rate preference.
+  const [devRateHz, setDevRateHz] = useState<number>();
+  const devMode = devRateHz !== undefined;
+  const targetHz = devRateHz ?? logRateHz;
   const [focusSerial, setFocusSerial] = useState(false);
   const [mass, setMass] = useState(100);
   const [massDirty, setMassDirty] = useState(false);
@@ -448,7 +461,7 @@ export default function App() {
             setHeld(run.samples);
           }
         },
-        logRateHz,
+        targetHz,
       );
       controller.current = c;
       setActiveRun(c.run);
@@ -717,11 +730,10 @@ export default function App() {
       throw e;
     }
   }
-  async function disableFcResources(commands: string[]) {
+  async function applyFcSettings(commands: string[]) {
     try {
       await withCliSession(async (session) => {
-        for (const line of [...commands, "save noreboot"])
-          await session.run(line);
+        await session.saveSettings(commands);
       });
       setStatus("FC settings saved. Reboot the FC to apply.");
     } catch (e) {
@@ -752,10 +764,18 @@ export default function App() {
   }
   const samples = activeRun?.samples ?? [];
   const elapsed = samples.at(-1)?.t ?? 0;
-  const estimatedSamples = expectedSampleCount(profile, logRateHz);
+  const estimatedSamples = expectedSampleCount(profile, targetHz);
   // The graph follows live telemetry until a run resets it, then holds the
   // recorded sequence until the user resumes.
-  const chartSamples = held ?? (running && samples.length > 0 ? samples : live);
+  const heldSamples = useMemo(
+    () =>
+      held && activeRun && held === activeRun.samples
+        ? analysisSamples(activeRun)
+        : held,
+    [held, activeRun],
+  );
+  const chartSamples =
+    heldSamples ?? (running && samples.length > 0 ? samples : live);
   const rateWarning =
     held !== undefined &&
     activeRun &&
@@ -803,17 +823,25 @@ export default function App() {
         ? "Simulator"
         : "Run"
       : "Live";
-  const selectedRuns = overlays.flatMap((id) => {
-    const run = runs.find((r) => r.id === id);
-    return run ? [run] : [];
-  });
-  const overlaySeries = selectedRuns.map((run) => ({
-    id: run.id,
-    name: `${run.profile.name} ${new Date(run.startedAt).toLocaleTimeString()}`,
-    notes: run.notes.trim() || undefined,
-    samples: run.samples,
-    motors: [...run.selected].sort((a, b) => a - b),
-  }));
+  const selectedRuns = useMemo(
+    () =>
+      overlays.flatMap((id) => {
+        const run = runs.find((r) => r.id === id);
+        return run ? [run] : [];
+      }),
+    [overlays, runs],
+  );
+  const overlaySeries = useMemo(
+    () =>
+      selectedRuns.map((run) => ({
+        id: run.id,
+        name: `${run.profile.name} ${new Date(run.startedAt).toLocaleTimeString()}`,
+        notes: run.notes.trim() || undefined,
+        samples: analysisSamples(run),
+        motors: [...run.selected].sort((a, b) => a - b),
+      })),
+    [selectedRuns],
+  );
   const overlayMotorTelemetry = overlaySeries.some((s) => s.motors.length > 0);
   const allRunsSelected =
     runs.length > 0 && selectedRuns.length === runs.length;
@@ -873,6 +901,8 @@ export default function App() {
   }
   // Anything that talks to the FC has to wait for an open CLI session to close.
   const fcLocked = busy || cliOpen;
+  const canConfigure =
+    !running && !fcLocked && !enabled && Boolean(device?.transport);
   function switchTab(value: typeof tab) {
     setFocusSerial(false);
     setTab(value);
@@ -893,9 +923,44 @@ export default function App() {
             setFocusSerial(true);
           }}
         >
-          Raise the serial task rate in Calibration → Serial task 500 Hz
+          Raise the serial task rate to 500 Hz in Calibration if lower
         </button>
+        . Already at 500 Hz or higher? Check USB latency and browser load.
       </span>
+    );
+  }
+  function captureWarnings(run: Run) {
+    const shift = clockCorrectionMs(run);
+    const lost = run.samples.filter(missingBattery);
+    const suspect = lost.length ? [] : suspectedDropouts(run.samples);
+    return (
+      <>
+        {shift > 0 && (
+          <span className="rate-hint">
+            Chart time corrected by +{shift.toFixed(1)} ms. Original recording
+            preserved.
+          </span>
+        )}
+        {lost.length > 0 && (
+          <span className="rate-hint">
+            FC lost battery detection at {(lost[0].t / 1000).toFixed(2)} s.
+            Current and power unavailable for {lost.length} samples. Check
+            supply rebound.
+          </span>
+        )}
+        {suspect.length > 0 && (
+          <span className="rate-hint">
+            Possible battery detection loss. Treat zero current at{" "}
+            {suspect
+              .map(
+                ({ start, end }) =>
+                  `${(start / 1000).toFixed(2)}–${(end / 1000).toFixed(2)} s`,
+              )
+              .join(", ")}{" "}
+            as suspect.
+          </span>
+        )}
+      </>
     );
   }
   const stat = (
@@ -1021,6 +1086,19 @@ export default function App() {
                     ? "Calibration"
                     : "Betaflight CLI"}
             </h1>
+            {tab === "calibration" && (
+              <button
+                type="button"
+                aria-label="Dev mode"
+                aria-pressed={devMode}
+                className={devMode ? "primary" : ""}
+                title="Unlock experimental logging up to 100 Hz for this session"
+                disabled={running}
+                onClick={() => setDevRateHz(devMode ? undefined : logRateHz)}
+              >
+                <FlaskConical size={15} /> Dev mode {devMode ? "on" : "off"}
+              </button>
+            )}
             {tab === "history" && (
               <label
                 className="topbar-select"
@@ -1226,7 +1304,7 @@ export default function App() {
                     <span>
                       Log rate
                       <span className="log-rate-value">
-                        <output>{logRateHz} Hz</output>
+                        <output>{targetHz} Hz</output>
                         <small data-testid="log-sample-count">
                           {estimatedSamples.toLocaleString()} samples
                         </small>
@@ -1235,18 +1313,25 @@ export default function App() {
                     <input
                       type="range"
                       min={MIN_LOG_HZ}
-                      max={MAX_LOG_HZ}
+                      max={devMode ? DEV_MAX_LOG_HZ : MAX_LOG_HZ}
                       step={LOG_STEP_HZ}
-                      value={logRateHz}
+                      value={targetHz}
                       disabled={running}
                       aria-label="Log rate"
                       onChange={(event) => {
                         const rate = Number(event.target.value);
+                        if (devMode) return setDevRateHz(rate);
                         setLogRateHz(rate);
                         localStorage.setItem("log-rate-hz", String(rate));
                       }}
                     />
                   </label>
+                  {devMode && (
+                    <p className="subtle">
+                      Dev mode · 5–100 Hz for this session. Betaflight updates
+                      current at 50 Hz, so higher rates can repeat readings.
+                    </p>
+                  )}
                   <label className="field-label" htmlFor="notes">
                     Notes
                   </label>
@@ -1386,6 +1471,16 @@ export default function App() {
                     telemetry · longest gap{" "}
                     {chartSamples.length > 1 ? maxGap.toFixed(0) : "—"} ms
                     {rateWarning && serialHint(activeRun!)}
+                    {activeRun &&
+                      held === activeRun.samples &&
+                      captureWarnings(activeRun)}
+                    {running &&
+                      sample.reportedCurrent !== undefined &&
+                      sample.cellCount === 0 && (
+                        <span className="rate-hint">
+                          FC reports no battery. Current unavailable.
+                        </span>
+                      )}
                   </span>
                 </div>
                 <div
@@ -1691,6 +1786,7 @@ export default function App() {
                               {r.playback &&
                                 ` · Worker ${r.playback.commandHz} Hz target · ${r.playback.commandCount}/${expectedSampleCount(r.profile, r.playback.commandHz)} commands`}
                               {missedLogRate(r) && serialHint(r)}
+                              {captureWarnings(r)}
                             </p>
                             <small>
                               {r.notes || r.identity.name} · {r.reason}
@@ -2171,28 +2267,20 @@ export default function App() {
                   {meterStatus && <p className="status">{meterStatus}</p>}
                 </div>
               </section>
+              <FcFeatures
+                key={identity?.name ?? "disconnected"}
+                focusSerial={focusSerial}
+                applySettings={canConfigure ? applyFcSettings : undefined}
+                backupDiff={canConfigure ? backupFcDiff : undefined}
+                rebootFc={canConfigure && device?.reboot ? rebootFc : undefined}
+                locked={running || fcLocked || enabled}
+              />
               <Suspense
                 fallback={<section className="panel">Loading targets…</section>}
               >
                 <ResourceSetup
-                  focusSerial={focusSerial}
-                  writeCli={
-                    device?.transport && !running ? writeResourceCli : undefined
-                  }
-                  detect={device?.transport ? readFcResources : undefined}
-                  backupDiff={
-                    device?.transport && !running ? backupFcDiff : undefined
-                  }
-                  disableFeatures={
-                    device?.transport && !running
-                      ? disableFcResources
-                      : undefined
-                  }
-                  rebootFc={
-                    device?.reboot && !running && !cliOpen
-                      ? rebootFc
-                      : undefined
-                  }
+                  writeCli={canConfigure ? writeResourceCli : undefined}
+                  detect={canConfigure ? readFcResources : undefined}
                 />
               </Suspense>
             </div>

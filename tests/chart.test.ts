@@ -41,6 +41,18 @@ describe("chart timeline", () => {
 });
 
 describe("chart efficiency", () => {
+  it("keeps missing battery detections blank even beside valid power", () => {
+    const rows = [0, 20, 40].map((t) => ({
+      ...sample,
+      t,
+      hxTimeMs: t,
+      batteryTimeMs: t,
+      thrustG: 20,
+      power: t === 20 ? undefined : 4,
+    }));
+    expect(efficiencySeries(rows)[1]).toBeUndefined();
+    expect(smoothChartSamples(rows)[1].power).toBeUndefined();
+  });
   it("draws zero for zero power and preserves genuinely missing data", () => {
     expect(chartEfficiency({ ...sample, thrustG: 20, power: 0 })).toBe(0);
     expect(chartEfficiency({ ...sample, thrustG: 20, power: 0.5 })).toBe(0);

@@ -76,7 +76,7 @@ function coverage(r, duration) {
     r.timing !== "profile-synchronous-v1" ||
     !finite(hz) ||
     hz < 5 ||
-    hz > 50 ||
+    hz > 100 ||
     !finite(duration) ||
     duration <= 0 ||
     duration > 3600000
@@ -125,7 +125,7 @@ export function audit(r) {
   const duration = r.profile?.points?.at(-1)?.timeMs;
   const grid =
     finite(duration) && duration > 0 && duration <= 3600000
-      ? Array.from({ length: 10 }, (_, i) => 5 + i * 5).find(
+      ? Array.from({ length: 20 }, (_, i) => 5 + i * 5).find(
           (hz) =>
             s.length === Math.ceil((duration * hz) / 1000 - 1e-9) &&
             s.every((x, i) => Math.abs(x.t - (i * 1000) / hz) < 1e-6),
@@ -142,10 +142,11 @@ export function audit(r) {
     exactUniformGridHz: grid ?? null,
     coverage: coverage(r, duration),
     completionHz:
-      span > 0 && times.every(finite) && gaps.every((g) => g > 0)
+      span > 0 && times.every(finite) && gaps.every((g) => g >= 0)
         ? round((1000 * (s.length - 1)) / span)
         : null,
     completionGapMs: stats(gaps),
+    simultaneousCompletions: gaps.filter((g) => g === 0).length,
     completionDelayMs: stats(s.map((x, i) => delta(times[i], x.t))),
     afterProfile:
       finite(duration) && times.every(finite)
@@ -156,6 +157,10 @@ export function audit(r) {
     sampledCommandDelayMs: stats(
       s.map((x) => delta(x.commandIssuedMs, x.commandTimeMs)),
     ),
+    requestToCompletionMs: stats(
+      s.map((x, i) => delta(times[i], x.sampleRequestedMs)),
+    ),
+    noBatteryRows: s.filter((x) => x.cellCount === 0).length,
     fcOutputRows: s.filter((x) => x.fcOutputs?.length).length,
     hxCapture: r.identity?.simulated ? null : hxCapture(s),
     invalidHxRows: s.some((x) => typeof x.hxValid === "boolean")

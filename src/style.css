@@ -956,7 +956,8 @@ main {
   gap: 18px;
   align-items: start;
 }
-.loadcell-grid > .wiring {
+.loadcell-grid > .wiring,
+.loadcell-grid > .fc-features {
   grid-column: 1 / -1;
 }
 .meter-live-grid {
@@ -1161,29 +1162,59 @@ dd {
   font-size: 12px;
   margin: 18px 0;
 }
-.fc-cleanup {
-  border-top: 1px solid var(--border);
-  margin-top: 24px;
-  padding-top: 18px;
+.feature-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(330px, 100%), 1fr));
+  gap: 22px;
 }
-.fc-cleanup .section-heading {
-  margin-bottom: 10px;
+.feature-groups > div {
+  min-width: 0;
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.feature-groups button {
+  margin-top: auto;
+}
+.feature-groups .subtle {
+  margin: 5px 0 12px;
+}
+.feature-groups pre {
+  width: 100%;
+  margin: 0 0 12px;
+  max-height: 138px;
+}
+.feature-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+.feature-setting input[type="number"] {
+  width: 84px;
+  padding: 5px 8px;
+}
+.feature-setting input:disabled {
+  opacity: 0.55;
+}
+.feature-groups [role="alert"] {
+  color: #ff824b;
 }
 .cleanup-options {
+  width: 100%;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-  gap: 9px 14px;
-  margin: 14px 0;
-  font-size: 12px;
+  gap: 16px 14px;
+  margin: 6px 0 20px;
 }
-.cleanup-options label {
+.feature-groups label {
   display: flex;
   align-items: center;
   gap: 7px;
-}
-.cleanup-command {
-  max-height: 138px;
-  margin-bottom: 12px;
+  font-size: 13px;
 }
 .wiring th,
 .wiring td {

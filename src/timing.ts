@@ -4,6 +4,7 @@ import type { Profile, Run, Sample } from "./types";
 export const DEFAULT_LOG_HZ = 25;
 export const MIN_LOG_HZ = 5;
 export const MAX_LOG_HZ = 50;
+export const DEV_MAX_LOG_HZ = 100;
 export const LOG_STEP_HZ = 5;
 
 // Use the displayed precision. A 24.998 Hz capture reads as 25.0 Hz.

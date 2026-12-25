@@ -25,6 +25,29 @@ const timers = () =>
 afterEach(() => vi.useRealTimers());
 
 describe("CLI session over the stock MSP port", () => {
+  it("saves the selected settings in order without rebooting", async () => {
+    const session = new CliSession(new FakeTransport());
+    const run = vi.spyOn(session, "run").mockResolvedValue("OK\r\n# ");
+    const lines = [
+      "set force_battery_cell_count = 1",
+      "set serial_update_rate_hz = 1000",
+    ];
+    await session.saveSettings(lines);
+    expect(run.mock.calls.flat()).toEqual([...lines, "save noreboot"]);
+  });
+  it("stops on a rejected setting even when a prompt arrives", async () => {
+    const session = new CliSession(new FakeTransport());
+    const run = vi
+      .spyOn(session, "run")
+      .mockResolvedValue("###ERROR IN set: INVALID NAME###\r\n# ");
+    await expect(
+      session.saveSettings([
+        "set force_battery_cell_count = 1",
+        "set serial_update_rate_hz = 500",
+      ]),
+    ).rejects.toThrow("FC rejected");
+    expect(run).toHaveBeenCalledTimes(1);
+  });
   it("enters the CLI with '#', then returns echoed command output", async () => {
     timers();
     const transport = new FakeTransport();
@@ -43,7 +66,9 @@ describe("CLI session over the stock MSP port", () => {
     await vi.advanceTimersByTimeAsync(50);
     transport.emit("\r\n# Betaflight / CLRACINGF4\r\n# ");
     await vi.advanceTimersByTimeAsync(50);
-    await expect(run).resolves.toBe("version\r\n# Betaflight / CLRACINGF4\r\n# ");
+    await expect(run).resolves.toBe(
+      "version\r\n# Betaflight / CLRACINGF4\r\n# ",
+    );
   });
 
   it("refuses to run before the session is open", async () => {

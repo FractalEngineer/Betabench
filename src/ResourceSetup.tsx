@@ -1,48 +1,15 @@
 import { useEffect, useState } from "react";
-import { Download, Power, RefreshCw, Search, Upload } from "lucide-react";
+import { Search, Upload } from "lucide-react";
 import { ComboBox } from "./ComboBox";
 import data from "./targets.json";
 import { hx711Pins, resourceCli, resourcePads, type Pad } from "./resources";
 
-const cleanupOptions: Array<{
-  id: string;
-  label: string;
-  commands: string[];
-}> = [
-  { id: "gps", label: "GPS", commands: ["feature -GPS"] },
-  { id: "telemetry", label: "Telemetry", commands: ["feature -TELEMETRY"] },
-  { id: "osd", label: "OSD", commands: ["feature -OSD"] },
-  { id: "led", label: "LED strip", commands: ["feature -LED_STRIP"] },
-  { id: "display", label: "Display", commands: ["feature -DISPLAY"] },
-  { id: "esc", label: "ESC sensor", commands: ["feature -ESC_SENSOR"] },
-  {
-    id: "acc",
-    label: "Accelerometer",
-    commands: ["set acc_hardware = NONE"],
-  },
-  { id: "baro", label: "Barometer", commands: ["set baro_hardware = NONE"] },
-  { id: "mag", label: "Magnetometer", commands: ["set mag_hardware = NONE"] },
-  {
-    id: "serial",
-    label: "Serial task 500 Hz",
-    commands: ["set serial_update_rate_hz = 500"],
-  },
-];
-
 export function ResourceSetup({
-  focusSerial,
   writeCli,
   detect,
-  backupDiff,
-  disableFeatures,
-  rebootFc,
 }: {
-  focusSerial?: boolean;
   writeCli?: (lines: string[]) => Promise<void>;
   detect?: () => Promise<string>;
-  backupDiff?: () => Promise<void>;
-  disableFeatures?: (lines: string[]) => Promise<void>;
-  rebootFc?: () => Promise<void>;
 }) {
   const [name, setName] = useState("");
   const [query, setQuery] = useState("");
@@ -56,11 +23,6 @@ export function ResourceSetup({
   const [writeStatus, setWriteStatus] = useState("");
   const [detecting, setDetecting] = useState(false);
   const [detectStatus, setDetectStatus] = useState("");
-  const [cleanup, setCleanup] = useState<string[]>([]);
-  const [backupBusy, setBackupBusy] = useState(false);
-  const [cleanupBusy, setCleanupBusy] = useState(false);
-  const [cleanupStatus, setCleanupStatus] = useState("");
-  const [rebooting, setRebooting] = useState(false);
   useEffect(() => {
     setCopied(false);
     setWriteStatus("");
@@ -155,47 +117,6 @@ export function ResourceSetup({
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     }
-  const cleanupCommands = cleanupOptions
-    .filter((option) => cleanup.includes(option.id))
-    .flatMap((option) => option.commands);
-  async function runBackup() {
-    if (!backupDiff) return;
-    setBackupBusy(true);
-    setCleanupStatus("");
-    try {
-      await backupDiff();
-      setCleanupStatus("Configuration backup downloaded.");
-    } catch (e) {
-      setCleanupStatus(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBackupBusy(false);
-    }
-  }
-  async function runCleanup() {
-    if (!disableFeatures || !cleanupCommands.length) return;
-    setCleanupBusy(true);
-    setCleanupStatus("");
-    try {
-      await disableFeatures(cleanupCommands);
-      setCleanupStatus("Bench changes saved. Reboot the FC to apply.");
-    } catch (e) {
-      setCleanupStatus(e instanceof Error ? e.message : String(e));
-    } finally {
-      setCleanupBusy(false);
-    }
-  }
-  async function runReboot() {
-    if (!rebootFc || rebooting) return;
-    setRebooting(true);
-    setWriteStatus("");
-    try {
-      await rebootFc();
-    } catch (e) {
-      setWriteStatus(e instanceof Error ? e.message : String(e));
-    } finally {
-      setRebooting(false);
-    }
-  }
   return (
     <section className="panel wiring">
       <div className="section-heading">
@@ -373,7 +294,7 @@ export function ResourceSetup({
                         try {
                           await writeCli(cli.split("\n"));
                           setWriteStatus(
-                            "Written and saved. Reboot the FC to apply the new pins.",
+                            "Written and saved. Select Reboot FC in FC Features to apply the new pins.",
                           );
                         } catch (e) {
                           setWriteStatus(
@@ -388,16 +309,6 @@ export function ResourceSetup({
                     <Upload size={14} /> {writing ? "Writing…" : "Write to FC"}
                   </button>
                 )}
-                {rebootFc && (
-                  <button
-                    type="button"
-                    disabled={writing || rebooting}
-                    onClick={() => void runReboot()}
-                  >
-                    <RefreshCw size={14} />{" "}
-                    {rebooting ? "Rebooting…" : "Reboot FC"}
-                  </button>
-                )}
               </div>
               {writeStatus && <p className="status">{writeStatus}</p>}
             </>
@@ -409,63 +320,6 @@ export function ResourceSetup({
           </p>
         </>
       )}
-      <div className="fc-cleanup">
-        <div className="section-heading">
-          <h3>Free FC resources</h3>
-          <span>Bench-only changes</span>
-        </div>
-        <p className="subtle">
-          Back up the current configuration first if you want a copy for later
-          restoration. Save the selected bench changes, then reboot the FC to
-          apply them.
-        </p>
-        <div className="cleanup-options">
-          {cleanupOptions.map((option) => (
-            <label key={option.id}>
-              <input
-                type="checkbox"
-                checked={cleanup.includes(option.id)}
-                autoFocus={option.id === "serial" && focusSerial}
-                onChange={(event) =>
-                  setCleanup(
-                    event.target.checked
-                      ? [...cleanup, option.id]
-                      : cleanup.filter((id) => id !== option.id),
-                  )
-                }
-              />
-              {option.label}
-            </label>
-          ))}
-        </div>
-        {cleanupCommands.length > 0 && (
-          <pre className="cleanup-command">
-            {[...cleanupCommands, "save"].join("\n")}
-          </pre>
-        )}
-        <div className="actions">
-          <button
-            type="button"
-            disabled={!backupDiff || backupBusy}
-            onClick={() => void runBackup()}
-          >
-            <Download size={14} />
-            {backupBusy ? "Backing up…" : "Backup diff all"}
-          </button>
-          <button
-            className="primary"
-            type="button"
-            disabled={
-              !disableFeatures || !cleanupCommands.length || cleanupBusy
-            }
-            onClick={() => void runCleanup()}
-          >
-            <Power size={14} />
-            {cleanupBusy ? "Applying…" : "Apply selected"}
-          </button>
-        </div>
-        {cleanupStatus && <p className="status">{cleanupStatus}</p>}
-      </div>
     </section>
   );
 }

@@ -44,9 +44,9 @@ type BatchJob = {
   reject: (e: Error) => void;
   timeoutMs: number;
 };
-type Job = SingleJob | BatchJob;
+type Job = (SingleJob | BatchJob) & { timer?: ReturnType<typeof setTimeout> };
 const SUPERSEDED = new Uint8Array();
-// A run logs up to 50 Hz. RPM and ESC temperature are polled at 10 Hz and the
+// A run logs up to 100 Hz. RPM and ESC temperature are polled at 10 Hz and the
 // arming guard once a second. All requests for one sample share a single USB
 // write, so an extra leg costs bytes rather than another round trip.
 const MOTOR_TELEMETRY_INTERVAL_MS = 100;
@@ -55,8 +55,9 @@ export class Unsupported extends Error {}
 export class SerialLink {
   private parser = new Parser();
   private queue: Job[] = [];
-  private active?: Job;
-  private timer?: ReturnType<typeof setTimeout>;
+  // Betaflight processes one serial port in FIFO order. Only read-only
+  // telemetry batches may overlap. Configuration and Stop readback are exclusive.
+  private inFlight: Job[] = [];
   private reader?: ReadableStreamDefaultReader<Uint8Array>;
   private writer?: WritableStreamDefaultWriter<Uint8Array>;
   private closed = false;
@@ -100,10 +101,22 @@ export class SerialLink {
             this.motorWaiter?.();
             continue;
           }
-          const job = this.active;
+          const job = this.inFlight[0];
           if (!job) continue;
           if (job.kind === "batch") {
-            if (!job.pending.has(f.command)) continue;
+            if (!job.pending.has(f.command)) {
+              if (
+                this.inFlight
+                  .slice(1)
+                  .some(
+                    (later) =>
+                      later.kind === "batch" && later.pending.has(f.command),
+                  )
+              ) {
+                this.fail(Error("Missing or out-of-order MSP telemetry reply"));
+              }
+              continue;
+            }
             job.pending.delete(f.command);
             job.replies.set(f.command, {
               command: f.command,
@@ -112,8 +125,8 @@ export class SerialLink {
               receivedAt: performance.now(),
             });
             if (job.pending.size) continue;
-            clearTimeout(this.timer);
-            this.active = undefined;
+            clearTimeout(job.timer);
+            this.inFlight.shift();
             job.resolve(
               job.frames.map((entry) => job.replies.get(entry.command)!),
             );
@@ -121,8 +134,8 @@ export class SerialLink {
             continue;
           }
           if (job.command !== f.command) continue;
-          clearTimeout(this.timer);
-          this.active = undefined;
+          clearTimeout(job.timer);
+          this.inFlight.shift();
           if (f.error)
             job.reject(new Unsupported(`FC rejected MSP ${f.command}`));
           else job.resolve(f.payload);
@@ -207,15 +220,21 @@ export class SerialLink {
     });
   }
   private async pump() {
-    if (this.active || this.closed || this.faulted) return;
-    const job = this.queue.shift();
-    if (!job) return;
-    this.active = job;
+    if (this.closed || this.faulted || !this.queue.length) return;
+    if (
+      this.inFlight.length &&
+      (this.inFlight.length >= 3 ||
+        this.inFlight[0].kind !== "batch" ||
+        this.queue[0].kind !== "batch")
+    )
+      return;
+    const job = this.queue.shift()!;
+    this.inFlight.push(job);
     const label =
       job.kind === "batch"
         ? job.frames.map((entry) => entry.command).join(",")
         : `${job.command}`;
-    this.timer = setTimeout(
+    job.timer = setTimeout(
       () => this.fail(Error(`MSP ${label} response timed out`)),
       job.timeoutMs,
     );
@@ -299,12 +318,7 @@ export class SerialLink {
   }
   private fail(error: Error) {
     this.faulted = true;
-    this.cancelMotorWrites(error);
-    clearTimeout(this.timer);
-    this.active?.reject(error);
-    this.active = undefined;
-    for (const job of this.queue) job.reject(error);
-    this.queue = [];
+    this.cancel(error);
     if (!this.closed) this.onFault(error);
   }
   async emergency(command: number, payload: Uint8Array = new Uint8Array()) {
@@ -317,9 +331,11 @@ export class SerialLink {
   }
   private cancel(error: Error) {
     this.cancelMotorWrites(error);
-    clearTimeout(this.timer);
-    this.active?.reject(error);
-    this.active = undefined;
+    for (const job of this.inFlight) {
+      clearTimeout(job.timer);
+      job.reject(error);
+    }
+    this.inFlight = [];
     for (const job of this.queue) job.reject(error);
     this.queue = [];
   }
@@ -351,6 +367,7 @@ export class SerialLink {
 }
 
 export class FlightController implements BenchDevice {
+  readonly pipelinedSamples = true;
   identity!: Identity;
   calibration: Calibration = { offset: 0, countsPerGram: 0, saved: false };
   meterSettings: MeterSettings = {};
@@ -601,11 +618,12 @@ export class FlightController implements BenchDevice {
     }
     const motorTelemetry = byCommand.get(MSP.MOTOR_TELEMETRY);
     if (motorTelemetry) this.applyMotorTelemetry(motorTelemetry);
-    const { voltage, current } = decodeBatteryState(
-      battery.payload,
-      this.identity.voltageSource,
-      this.identity.currentSource,
-    );
+    const { voltage, current, reportedCurrent, cellCount, batteryState } =
+      decodeBatteryState(
+        battery.payload,
+        this.identity.voltageSource,
+        this.identity.currentSource,
+      );
     let hx: ReturnType<typeof decodeHxSample> | Record<string, never> = {};
     let hxResponseAt: number | undefined;
     const hxReply = byCommand.get(MSP.HX_SAMPLE);
@@ -624,6 +642,9 @@ export class FlightController implements BenchDevice {
     return {
       voltage,
       current,
+      reportedCurrent,
+      cellCount,
+      batteryState,
       power:
         voltage !== undefined && current !== undefined
           ? voltage * current
@@ -809,9 +830,20 @@ export function decodeBatteryState(
   currentSource: number,
 ) {
   const v = view(data, 11);
+  const cellCount = v.getUint8(0);
+  const batteryState = v.getUint8(8);
+  const reportedCurrent = currentSource ? v.getInt16(6, true) / 100 : undefined;
+  // Betaflight clears the current meter while the disarmed battery detector
+  // reports no cells. Its 0 A is a sentinel, not a valid power measurement.
   return {
     voltage: voltageSource ? v.getUint16(9, true) / 100 : undefined,
-    current: currentSource ? v.getInt16(6, true) / 100 : undefined,
+    cellCount,
+    batteryState,
+    reportedCurrent,
+    current:
+      cellCount && batteryState !== 3 && batteryState !== 4
+        ? reportedCurrent
+        : undefined,
   };
 }
 

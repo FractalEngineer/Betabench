@@ -2,6 +2,7 @@ import { openDB } from "idb";
 import type { Profile, Run, Sample } from "./types";
 import { validateProfile } from "./profiles";
 import { achievedSampleRateHz, sampleAcquiredMs } from "./timing";
+import { analysisSamples } from "./capture";
 let connection: ReturnType<typeof openDB> | undefined;
 const db = () =>
   (connection ??= openDB("betabench", 3, {
@@ -122,6 +123,7 @@ export function exportFilename(run: Run, extension: "csv" | "json") {
   return `${base || run.id}.${extension}`;
 }
 export function csv(run: Run) {
+  const aligned = analysisSamples(run);
   const quote = (v: unknown) =>
     v === undefined || v === null ? "" : `"${String(v).replaceAll('"', '""')}"`;
   const head = [
@@ -152,10 +154,18 @@ export function csv(run: Run) {
     "playback_clock",
     "command_hz",
     "command_issued_ms",
+    "sample_requested_ms",
+    "cell_count",
+    "battery_state",
+    "reported_current_A",
+    "aligned_hx_time_ms",
+    "aligned_battery_time_ms",
+    "aligned_motor_telemetry_time_ms",
+    "aligned_command_issued_ms",
   ];
   return [
     head.join(","),
-    ...run.samples.map((s) => {
+    ...run.samples.map((s, i) => {
       return [
         s.t,
         sampleAcquiredMs(s),
@@ -184,6 +194,14 @@ export function csv(run: Run) {
         run.playback?.clock,
         run.playback?.commandHz,
         s.commandIssuedMs,
+        s.sampleRequestedMs,
+        s.cellCount,
+        s.batteryState,
+        s.reportedCurrent,
+        aligned[i].hxTimeMs,
+        aligned[i].batteryTimeMs,
+        aligned[i].motorTelemetryTimeMs,
+        aligned[i].commandIssuedMs,
       ]
         .map(quote)
         .join(",");
@@ -240,6 +258,10 @@ export function validateRun(value: unknown): Run {
     for (const key of [
       "acquiredTimeMs",
       "commandIssuedMs",
+      "sampleRequestedMs",
+      "cellCount",
+      "batteryState",
+      "reportedCurrent",
       "voltage",
       "current",
       "power",

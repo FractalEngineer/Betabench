@@ -4,6 +4,7 @@ import { store } from "./storage";
 import {
   achievedSampleRateHz,
   DEFAULT_LOG_HZ,
+  DEV_MAX_LOG_HZ,
   MIN_LOG_HZ,
   MAX_LOG_HZ,
   LOG_STEP_HZ,
@@ -19,23 +20,32 @@ import {
 function startPlayback(
   profile: Profile,
   rate: number,
+  depth: number,
+  begin: () => void,
   onTick: (tick: Tick) => void,
   onError: (reason: string) => void,
 ) {
-  const request: ClockRequest = { type: "start", profile, rate };
+  const request: ClockRequest = { type: "start", profile, rate, depth };
   if (typeof window === "undefined") {
     // Non-browser test harness uses the identical clock with virtual timers.
     const clock = new PlaybackClock(onTick);
-    queueMicrotask(() => clock.receive(request));
+    queueMicrotask(() => {
+      begin();
+      clock.receive(request);
+    });
     return clock;
   }
   const worker = new Worker(new URL("./playback.worker.ts", import.meta.url), {
     type: "module",
   });
-  worker.onmessage = (e: MessageEvent<Tick>) => onTick(e.data);
+  worker.onmessage = (e: MessageEvent<Tick | "ready">) => {
+    if (e.data === "ready") {
+      begin();
+      worker.postMessage(request);
+    } else onTick(e.data);
+  };
   worker.onerror = () => onError("Playback worker failed");
   worker.onmessageerror = () => onError("Playback worker communication failed");
-  worker.postMessage(request);
   return {
     receive: (message: ClockRequest) => worker.postMessage(message),
     stop: () => worker.terminate(),
@@ -54,6 +64,8 @@ type CommandState = {
 export class RunController {
   private timer?: ReturnType<typeof setTimeout>;
   private halted = false;
+  private draining = false;
+  private drainError?: string;
   private clock?: ReturnType<typeof startPlayback>;
   private lastCommand = 0;
   private started?: number;
@@ -81,7 +93,7 @@ export class RunController {
   ) {
     this.sampleRateHz = Number.isFinite(sampleRateHz)
       ? Math.min(
-          MAX_LOG_HZ,
+          DEV_MAX_LOG_HZ,
           Math.max(
             MIN_LOG_HZ,
             Math.round(sampleRateHz / LOG_STEP_HZ) * LOG_STEP_HZ,
@@ -117,6 +129,13 @@ export class RunController {
         commandHz: COMMAND_HZ,
         commandCount: 0,
         maxCommandDelayMs: 0,
+        sampleDepth: device.pipelinedSamples
+          ? this.sampleRateHz > MAX_LOG_HZ
+            ? 3
+            : this.sampleRateHz >= 40
+              ? 2
+              : 1
+          : 1,
       },
       meterSettings: structuredClone(device.meterSettings),
       identity: { ...device.identity },
@@ -182,6 +201,20 @@ export class RunController {
       this.clock = startPlayback(
         this.run.profile,
         this.sampleRateHz,
+        this.run.playback!.sampleDepth!,
+        () => {
+          if (this.halted) return;
+          // Anchor the page immediately before releasing a warmed worker.
+          // Converting worker timeOrigin to the page clock can be off by
+          // over 100 ms on a long-lived Chrome tab, including at Stop.
+          this.started =
+            this.lastCommand =
+            this.lastTelemetry =
+            this.lastSave =
+              performance.now();
+          this.run.startedAt = new Date().toISOString();
+          this.checkDeadline();
+        },
         this.tick,
         (reason) => void this.stop(reason),
       );
@@ -269,13 +302,8 @@ export class RunController {
     return false;
   };
 
-  private tick = ({ origin, command, sampleAt }: Tick) => {
-    if (this.halted) return;
-    if (this.started === undefined) {
-      this.started = origin - performance.timeOrigin;
-      this.run.startedAt = new Date(origin).toISOString();
-      this.lastCommand = this.lastTelemetry = this.lastSave = this.started;
-    }
+  private tick = ({ command, sampleAt }: Tick) => {
+    if (this.halted || this.started === undefined) return;
     if (!this.checkDeadline()) return;
     const elapsed = performance.now() - this.started;
     if (
@@ -299,7 +327,8 @@ export class RunController {
       if (sampleAt !== undefined) {
         if (
           this.pendingSamples.has(sampleAt) ||
-          elapsed - sampleAt < 500 / this.sampleRateHz
+          elapsed - sampleAt <
+            (this.device.pipelinedSamples ? 1000 : 500) / this.sampleRateHz
         ) {
           void this.poll(sampleAt);
         } else this.clock!.receive({ type: "sampled" });
@@ -329,22 +358,30 @@ export class RunController {
           entry === command || entry.timeMs >= sampleTime - SCHEDULE_EPSILON_MS,
       );
     try {
-      const delivered = delivery ? await delivery : undefined;
-      if (this.halted) return;
-      const outputs = delivered ? [...delivered] : [...this.transmitted];
+      // FlightController.motors submits the frame synchronously. The same
+      // serial writer orders the following batch behind it. Waiting here for
+      // the motor ACK would cost an extra Windows USB packet interval.
+      if (!this.device.pipelinedSamples) await delivery;
+      if (!this.checkDeadline()) return;
+      const sampleRequestedMs = performance.now() - this.started!;
       const rawMeasurement = await this.device.sample();
-      if (this.halted) return;
-      const { sourceAgeMs, ...measurement } = rawMeasurement;
       const now = performance.now();
+      const delivered = await delivery;
+      if (this.halted && !this.draining) return;
+      if (this.draining && command && !delivered) return;
+      if (sampleTime <= (this.run.samples.at(-1)?.t ?? -Infinity))
+        throw Error("Out-of-order telemetry sample");
+      const outputs = delivered ? [...delivered] : [...this.transmitted];
+      const { sourceAgeMs, ...measurement } = rawMeasurement;
       if (now - this.lastTelemetry > 500) {
         await this.stop("Telemetry gap exceeded 500 ms");
         return;
       }
       this.lastTelemetry = now;
       const acquiredTimeMs = now - this.started!;
-      if (acquiredTimeMs >= duration(this.run.profile)) {
+      if (!this.halted && acquiredTimeMs >= duration(this.run.profile)) {
         this.checkDeadline();
-        return;
+        if (!this.draining) return;
       }
       const latencyMs = acquiredTimeMs - sampleTime;
       const sourceTime = (ageMs: number | undefined) =>
@@ -361,6 +398,7 @@ export class RunController {
       const sample: Sample = {
         ...measurement,
         t: sampleTime,
+        sampleRequestedMs,
         acquiredTimeMs,
         batteryTimeMs: sourceTime(sourceAgeMs?.battery),
         motorTelemetryTimeMs: sourceTime(sourceAgeMs?.motorTelemetry),
@@ -374,8 +412,10 @@ export class RunController {
         latencyMs,
       };
       this.pendingSamples.delete(sampleTime);
-      this.record(sample);
+      if (this.draining) this.run.samples.push(sample);
+      else this.record(sample);
     } catch (e) {
+      if (this.draining) this.drainError = String(e);
       if (!this.halted) await this.stop(String(e));
       return;
     }
@@ -405,17 +445,25 @@ export class RunController {
   stop(reason: string, complete = false): Promise<void> {
     if (this.stopping) return this.stopping;
     this.halted = true;
+    // Stop is sent immediately. Only a normal finish can retain replies to
+    // already-issued reads while the FIFO stop readback is in progress.
+    this.draining = complete && !!this.device.pipelinedSamples;
     this.clock?.stop();
     clearTimeout(this.timer);
     this.update(this.run, "Stopping outputs…");
     this.stopping = (async () => {
       let stopError = "";
-      const achieved = achievedSampleRateHz(this.run.samples);
-      if (achieved !== undefined) this.run.achievedSampleRateHz = achieved;
       try {
         await this.device.stop();
       } catch (e) {
         stopError = `; stop could not be delivered: ${e}`;
+      }
+      this.draining = false;
+      const achieved = achievedSampleRateHz(this.run.samples);
+      if (achieved !== undefined) this.run.achievedSampleRateHz = achieved;
+      if (this.drainError) {
+        complete = false;
+        reason = this.drainError;
       }
       this.run.endedAt = new Date().toISOString();
       this.run.state = complete && !stopError ? "complete" : "aborted";

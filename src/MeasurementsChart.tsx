@@ -94,7 +94,7 @@ export function MetricSelector({
       {onSmoothChange && (
         <label
           className="chart-smooth-toggle"
-          title={`Centered ${CHART_SMOOTH_WINDOW_MS} ms time-weighted moving average on sensor traces`}
+          title={`Centered ${CHART_SMOOTH_WINDOW_MS} ms average. Turn off to inspect timing. Future samples can make a rise appear up to ${CHART_SMOOTH_WINDOW_MS / 2} ms early.`}
         >
           <input
             type="checkbox"
@@ -446,7 +446,9 @@ export function efficiencySeries(samples: Sample[]) {
     return low;
   };
   const half = EFFICIENCY_WINDOW_MS / 2;
-  return samples.map((_, index) => {
+  return samples.map((sample, index) => {
+    if (sample.power === undefined || raw[index] === undefined)
+      return undefined;
     const time = times[index];
     const start = lower(time - half);
     const end = upper(time + half);
@@ -511,6 +513,7 @@ function interpolatedValue(
   }
   const start = valueAt(low - 1);
   const end = valueAt(low);
+  if (key === "throttle") return timeMs < timeAt(low) ? start : end;
   if (start === undefined || end === undefined) return undefined;
   const startTime = timeAt(low - 1);
   const endTime = timeAt(low);
@@ -824,6 +827,7 @@ function CanvasChart({
       );
       context.beginPath();
       let drawing = false;
+      let previousY = 0;
       for (const point of points) {
         const px = xScale(point.seconds);
         const py = point.value === undefined ? undefined : yScale(point.value);
@@ -831,8 +835,11 @@ function CanvasChart({
           drawing = false;
           continue;
         }
-        if (drawing) context.lineTo(px, py);
-        else context.moveTo(px, py);
+        if (drawing) {
+          if (metric === "throttle") context.lineTo(px, previousY);
+          context.lineTo(px, py);
+        } else context.moveTo(px, py);
+        previousY = py;
         drawing = true;
       }
       context.stroke();
@@ -1309,10 +1316,12 @@ export function MeasurementsChart({
         return {
           ...item,
           samples,
-          _efficiency: efficiencySeries(samples),
+          _efficiency: selected.includes("efficiency")
+            ? efficiencySeries(samples)
+            : undefined,
         };
       }),
-    [series, smooth],
+    [series, smooth, selected],
   );
   const active = useMemo(
     () =>
@@ -1335,7 +1344,12 @@ export function MeasurementsChart({
   const plottedCurves = useMemo<PlottedCurve[]>(() => {
     const curves: PlottedCurve[] = [];
     renderedSeries.forEach((item, seriesIndex) => {
-      const stride = Math.max(1, Math.ceil(item.samples.length / 1000));
+      // The live canvas draws every sample. Bound the extra hover hit-test
+      // work while recording, then expose every point in a full MQTB run.
+      const stride = Math.max(
+        1,
+        Math.ceil(item.samples.length / (live ? 1000 : 5000)),
+      );
       const indexes = item.samples.flatMap((_, sampleIndex) =>
         sampleIndex % stride && sampleIndex !== item.samples.length - 1
           ? []
@@ -1399,7 +1413,7 @@ export function MeasurementsChart({
       }
     });
     return curves;
-  }, [active, renderedSeries, unit]);
+  }, [active, renderedSeries, unit, live]);
   const fullTimeRange = chartTimeRange(renderedSeries, active);
   const effectiveZoom =
     zoom && fullTimeRange ? clampTimeRange(zoom, fullTimeRange) : undefined;
@@ -1749,7 +1763,7 @@ export function MeasurementsChart({
               active={pinned ? true : undefined}
             />
             {renderedSeries.flatMap((s, index) => {
-              const stride = Math.max(1, Math.ceil(s.samples.length / 1000));
+              const stride = Math.max(1, Math.ceil(s.samples.length / 5000));
               const points = s.samples.flatMap((q, sampleIndex) =>
                 sampleIndex % stride && sampleIndex !== s.samples.length - 1
                   ? []
@@ -1780,6 +1794,7 @@ export function MeasurementsChart({
                       name={`${seriesLabel(s)} · ${metrics[key].label} (${metricUnit(key, unit)})`}
                       data={linePoints(key)}
                       dataKey={key}
+                      type={key === "throttle" ? "stepAfter" : "linear"}
                       yAxisId={key}
                       stroke={metrics[key].color}
                       strokeDasharray={strokeDasharray}

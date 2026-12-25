@@ -62,7 +62,7 @@ describe("run lifecycle", () => {
     expect(
       new RunController(new Simulator(), presets[0], [0], "", () => {}, 100).run
         .sampleRateHz,
-    ).toBe(50);
+    ).toBe(100);
   });
   async function playback(
     rate: number,
@@ -94,6 +94,8 @@ describe("run lifecycle", () => {
     [5, 0, 0],
     [25, 0, 0],
     [50, 0, 0],
+    [75, 0, 0],
+    [100, 0, 0],
     [20, 0, 0],
     [20, 67, 333],
     [15, 15, 712],
@@ -112,6 +114,7 @@ describe("run lifecycle", () => {
         maxCommandDelayMs: 0,
       });
       const samples = r.run.samples;
+      if (!latency) expect(samples).toHaveLength(rate * 28);
       expect(samples[0]).toMatchObject({
         t: 0,
         commandTimeMs: 0,
@@ -300,6 +303,58 @@ describe("run lifecycle", () => {
     expect(r.run.state).toBe("aborted");
     expect(r.run.samples).toEqual([]);
   });
+  it.each([50, 100])(
+    "sustains %i Hz with USB responses returned in 16 ms packets",
+    async (rate) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      vi.spyOn(store, "saveRun").mockResolvedValue();
+      vi.spyOn(store, "appendRun").mockResolvedValue();
+      const d = Object.assign(new Simulator(), { pipelinedSamples: true });
+      const sample = d.sample.bind(d);
+      let preview = true,
+        pending = 0,
+        maxPending = 0;
+      vi.spyOn(d, "sample").mockImplementation(async () => {
+        const result = await sample();
+        if (preview) {
+          preview = false;
+          return result;
+        }
+        maxPending = Math.max(maxPending, ++pending);
+        const now = performance.now();
+        const wait = Math.ceil((now + 9) / 16) * 16 - now;
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        pending--;
+        return result;
+      });
+      let stoppedAt = 0,
+        firstCommandAt = 0;
+      const motors = d.motors.bind(d);
+      vi.spyOn(d, "motors").mockImplementation((values) => {
+        firstCommandAt ||= performance.now();
+        return motors(values);
+      });
+      vi.spyOn(d, "stop").mockImplementation(async () => {
+        stoppedAt = performance.now();
+        await new Promise((resolve) => setTimeout(resolve, 32));
+      });
+      const r = new RunController(d, presets[0], [1], "", () => {}, rate);
+      void r.start();
+      await vi.advanceTimersByTimeAsync(31200);
+      expect(stoppedAt - firstCommandAt).toBe(28000);
+      expect(r.run.state).toBe("complete");
+      expect(maxPending).toBe(rate === 100 ? 3 : 2);
+      expect(r.run.samples).toHaveLength(rate * 28);
+      expect(r.run.playback?.commandCount).toBe(2800);
+      r.run.samples.forEach((s, i) => {
+        expect(s.t).toBe((i * 1000) / rate);
+        expect(s.commandIssuedMs).toBe(s.t);
+        expect(s.latencyMs).toBeGreaterThanOrEqual(0);
+      });
+    },
+  );
   it("stops independently of an unresolved motor write", async () => {
     const { r, motors } = await playback(25);
     motors.mockImplementationOnce(() => new Promise(() => {}));
@@ -310,7 +365,7 @@ describe("run lifecycle", () => {
   });
   it("keeps a valid 25 Hz log slot when its 100 Hz write expired in transit", async () => {
     const terminate = vi.fn();
-    let receive!: (event: { data: Tick }) => void;
+    let receive!: (event: { data: Tick | "ready" }) => void;
     vi.stubGlobal("window", {});
     vi.stubGlobal(
       "Worker",
@@ -323,11 +378,10 @@ describe("run lifecycle", () => {
       },
     );
     const { r, motors } = await playback(25);
-    const origin = performance.timeOrigin + performance.now();
+    receive({ data: "ready" });
     const send = (timeMs: number, sampleAt?: number) =>
       receive({
         data: {
-          origin,
           sampleAt,
           command: {
             timeMs,

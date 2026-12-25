@@ -53,6 +53,10 @@ export type Sample = {
   t: number;
   acquiredTimeMs?: number;
   batteryTimeMs?: number;
+  cellCount?: number;
+  batteryState?: number;
+  reportedCurrent?: number;
+  sampleRequestedMs?: number;
   commandIssuedMs?: number;
   motorTelemetryTimeMs?: number;
   hxTimeMs?: number;
@@ -103,6 +107,7 @@ export type Run = {
     commandHz: number;
     commandCount: number;
     maxCommandDelayMs: number;
+    sampleDepth?: number;
   };
   meterSettings?: MeterSettings;
   identity: Identity;
@@ -111,6 +116,7 @@ export type Run = {
   samples: Sample[];
 };
 export interface BenchDevice {
+  readonly pipelinedSamples?: boolean;
   identity: Identity;
   calibration?: Calibration;
   meterSettings?: MeterSettings;

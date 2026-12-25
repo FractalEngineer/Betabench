@@ -150,13 +150,25 @@ schematic.
 
 ### Freeing FC resources and setting the serial task
 
-Use **Free FC resources** only after backing up the FC with `diff all`. Disable
+Under **Calibration → FC Features**, stop motors, disable outputs, close any
+open CLI session and use **Backup diff all**. The numbers shown are proposed
+values. Check only the changes you want, then inspect the command preview.
+Each group saves separately with `save noreboot`. Use **Reboot FC** to apply.
+
+In **Free resources**, disable
 unused GPS, telemetry, OSD, LED strip, display, ESC sensor, accelerometer,
 barometer, or magnetometer consumers only if they are not needed during the
-bench session. Save and reboot after applying CLI changes. Restore the backup
-when the FC goes back into an aircraft.
+bench session. Use **Apply selected** to save those changes. Restore the
+backup before returning the FC to an aircraft.
 
-HX711 pin assignment is separate from feature cleanup. **Load cell → HX711
+In **Set features**, check **Force battery cell count** to set
+`force_battery_cell_count` on the active battery profile. Enter the actual
+pack count from 1 to 24 or enter 0 to restore automatic counting. Click
+**Apply settings** and reboot. Unchecking the box leaves the FC unchanged.
+See [Battery detection check](#battery-detection-check) for why current
+sensing can still drop out with a fixed count.
+
+HX711 pin assignment is separate from feature cleanup. **Calibration → HX711
 resources** releases the selected pins and writes `HX711_SCK` and
 `HX711_DOUT`. It does not change other serial ports. The FC must reboot before
 the new assignments are active. If the FC has custom remaps, use a matching
@@ -166,22 +178,33 @@ Betaflight's default serial task runs at 100 Hz. Motor commands alone target
 100 Hz. Add one battery request and an optional HX711 request per sample,
 up to 10 ESC telemetry requests per second and one arming check per second.
 With all sources enabled that gives up to 161 requests/s at 25 Hz logging
-and 211 at 50 Hz, before extra profile points. Select **Calibration** →
-**Serial task 500 Hz** or run:
+and 211 at 50 Hz, before extra profile points. Experimental 100 Hz logging
+can need 311 requests/s. In **FC Features → Set features**, check
+**Serial task (Hz)**, enter 500 and select **Apply settings**. The equivalent
+CLI commands with an immediate reboot are
 
 ```text
 set serial_update_rate_hz = 500
 save
 ```
 
-Reboot after saving. At 50 Hz logging, 500 Hz is the bench-tested setting.
+After using **Apply settings**, reboot the FC. At 50 Hz logging, 500 Hz is the bench-tested setting.
 Betaflight permits values from 100 to 2000 Hz, but a higher number is not a
 promise that the F405, USB link, or browser can sustain the full workload.
 This setting is the FC's serial service-task rate, not a UART baud rate.
 The app defaults to 25 Hz and remembers a valid selection from 5–50 Hz in
 5 Hz steps. A completed run with missing slots or a low displayed logging rate
-shows the rate in orange. The adjacent link focuses **Serial task 500 Hz**.
+shows the rate in orange. The adjacent link focuses **Serial task (Hz)**.
 Applying and saving the change requires an explicit action.
+
+Turn on **Dev mode** beside the Calibration heading to extend the **Log rate**
+slider on Test bench to 100 Hz in 5 Hz steps. Enabling this mode keeps the
+current rate until you change it. Disabling it or reloading the page restores
+your saved normal rate. Motor commands remain at 100 Hz throughout.
+At 100 Hz the logger requests a row every 10 ms. Current refreshes at 50 Hz,
+ESC telemetry is polled at up to 10 Hz and the HX711 has its own conversion
+clock. Repeated values are expected. Compare HX sequence numbers to count
+distinct readings. A higher row rate cannot restore missing conversions.
 
 ### Battery voltage and current low-pass filters
 
@@ -198,8 +221,7 @@ collapses to the filter's expected delay. It is not a blanket fix, and the
 settings should be chosen deliberately rather than left fast by accident. A
 filter cannot repair a capacitive load on the amplifier output, a bad solder
 joint, a saturated sensor, or a supply brownout. These filter periods are
-measurement settings, not generic resource cleanup; the Free FC resources page
-does not offer a fast current/voltage preset.
+measurement settings. **Free resources** leaves both periods unchanged.
 
 ## Calibration
 
@@ -288,7 +310,7 @@ the wheel is ignored until that slider is focused.
 ## How the log is produced
 
 Each sample has a scheduled logical time `t`. A profile-synchronous run uses
-one `performance.now()` origin after preflight and chart warm-up.
+a page-local `performance.now()` origin after preflight and chart warm-up.
 
 The log records separate times for scheduling and acquisition.
 
@@ -298,9 +320,15 @@ The log records separate times for scheduling and acquisition.
 - `acquiredTimeMs` is when the measurement transaction actually completed.
 - `latencyMs` is `acquiredTimeMs - t`.
 
-A small overrun under half a sample period keeps its original grid slot and is
-charged to `latencyMs`. A larger overrun skips the missed regular slot. Profile
-boundary points are still retained.
+The page starts its own monotonic timer after the worker signals readiness.
+The worker schedules relative to the start message. Both run duration and
+sensor timestamps use the page clock. No wall-clock subtraction is used.
+The worker normally sleeps between slots. If timers repeatedly wake over
+5 ms late, it checks deadlines via queued worker messages until timer
+precision recovers. This can increase CPU usage during playback.
+Late requests can still use their original slot for up to one period with
+pipelined reads and half a period with single reads. Larger overruns skip
+regular slots. Required profile boundaries remain mandatory.
 
 Within a sample, battery and HX711 requests are made every sample. ESC motor
 telemetry is requested at up to 10 Hz and its last valid reading is held
@@ -310,6 +338,25 @@ replies are matched by command, so one sample does not pay a separate USB
 round trip for every sensor. The app tracks motor replies independently of sensor reads.
 At most two motor commands can await acknowledgement. Stop bypasses
 this limit and checks FC output readback.
+
+At 40–50 Hz up to two telemetry batches may await replies. At 55–100 Hz
+the limit is three. The FC processes them in order. A later batch detected
+before the previous batch completes interrupts capture. Stop goes out at
+the deadline. On normal completion, previously requested replies can be
+recorded during stop confirmation. An acquisition timestamp just past the
+end can therefore represent the final USB delivery.
+
+`sampleRequestedMs` measures when the page submitted the sensor request.
+`acquiredTimeMs` measures when it finished. Several replies can arrive
+together. The completed plot uses FC microsecond differences to space HX
+readings. It estimates the offset from the request and arrival times minus
+HX age in two-second windows. This estimates readout time, with uncertainty
+from transport and age quantization. JSON retains the original readings.
+CSV adds aligned timestamps alongside the originals. Earlier worker runs
+with a negative initial command and acquisition are displayed relative
+to the first command. Timestamps previously clipped to zero remain uncertain.
+The default 28 s profile displays all points at both 50 and 100 Hz.
+Turn off centered smoothing to inspect the onset of a step.
 
 Each source retains its own timestamp:
 
@@ -403,17 +450,37 @@ mechanical delay, and display calculation.
 | --- | --- |
 | Serial capacity is part of the measurement setup. | A 50 Hz sample contains several MSP requests. The default 100 Hz serial task handles one MSP command per service tick and is not enough for the full 50 Hz workload. Batch sample requests, limit outstanding motor writes and select a 500 Hz serial task where supported. Achieved rate and longest gap are recorded because a requested rate is not a guarantee. |
 | Current-meter roughness can originate before Betaflight's filter. | A slow `ibat_lpf_period` smooths an already poor signal. On the tested AIO, C29 (100 nF) was identified in the schematic directly from the INA186 output to ground, far above the amplifier's roughly 1 nF direct-capacitive-load limit. Removing C29 improved the reading, and a series-isolated RC filter improved it further. The amplifier datasheet and the actual board population matter more than a board's published schematic. |
-| The fixed Betaflight current filter cannot explain a ramp-specific zero plateau by itself. | The default `ibat_lpf_period=10` is about a 1 Hz PT1 filter, so it adds a repeatable delay to every step. Historical runs showed the first two ramps tracking and a later ramp staying at zero while voltage was already sagging, with varying onset delays. That pattern points to a sensor, output-stage, supply, ADC, or recovery problem and requires a scope at the amplifier output and ADC input. A software filter setting alone does not explain it. |
+| Disarmed battery detection can interrupt current on a 1S bench. | A voltage rebound after the previous step can enter the USB voltage band. Betaflight can clear its cell count while still delivering valid voltage and HX data. See the battery detection check below. |
 | Load-cell timing has a physical floor. | HX711 conversions take about 90 ms at 10 SPS and are faster at 80 SPS when supported. Source timestamps align the samples, but mechanical thrust still lags electrical current and RPM. A stiff guided mount and a higher HX711 rate reduce the lag; firmware timing cannot eliminate it. |
 | Low-power efficiency is numerically unstable. | Betaflight reports current in 0.01 A steps, so near idle a tiny change in power produces a large change in g/W. The chart fades low-power efficiency to zero and smooths over 400 ms to make the useful part readable. A missing thrust or power sample remains a hole; a hardware fault must be fixed at the sensor or wiring. |
 | Two AIOs are not interchangeable voltage references. | Boards of the same general family can differ in voltage divider and scale, sense tap location, input filtering, bulk capacitance, battery leads, and board revision. Compare `diff`, calibration, external-meter readings, and the actual power path before calling a voltage curve a board defect. A spike after throttle cut can come from bus inductance or regeneration at the sense point, not just the ADC. |
 | Measurement and safety are separate problems. | A clean trace does not protect the bench. Keep a physical cutoff, use restrained hardware, and treat USB-disconnect motor stop as a firmware feature with a version requirement, not as the primary safety mechanism. |
 
-The INA186 oscillation mechanism and the late-ramp zero-current plateau were
-not confirmed with an oscilloscope in the project record. They are
-well-supported bench hypotheses based on the schematic, datasheet, and observed
-behavior. The troubleshooting steps below are written to confirm or reject
-them directly instead of turning either one into folklore.
+### Battery detection check
+
+On a disarmed FC the 5 Hz battery alert task calls `batteryUpdatePresence`.
+With default settings a stable filtered voltage above 4.30 V through 6.00 V
+is classified as USB power. The stability test uses a rolling history, so
+the result depends on where a 200 ms check falls during rebound. When the
+cell count becomes zero, `batteryUpdateCurrentMeter` clears the reported
+meter and skips the ADC refresh. Its filter retains its previous state until
+detection resumes. A single detection loss can extend into the next load
+step even after voltage has fallen. Forcing a cell count does not bypass
+this presence check. Betaflight assigns the forced value only once a
+battery is detected. Disabling the battery alert task also stops the presence
+checks needed to initialize current sensing. Changing the detection threshold
+can make USB power look like a battery. **FC Features** leaves the battery
+alert and voltage threshold settings unchanged.
+
+Use `cellCount`, `batteryState` and `reportedCurrent` from the same MSP
+battery reply to verify this mechanism. Missing battery intervals leave
+current, power and efficiency blank. A warning for an older recording is
+inferred from an abrupt zero during a 1S rebound and recovery. The original
+values remain in the file. Verify actual voltage at the FC pads and check
+the supply's ability to absorb regenerative braking energy before further
+powered testing. Avoid masking an overvoltage by raising battery limits.
+If the FC still reports a present battery throughout the dropout, scope the
+current sensor output and ADC input together.
 
 The comparison between `Lucid-AIO_HM-1202.5-11k_HQ-3522` and
 `FE-GWING-AIO_HM-1202.5-11k_HQ3522` showed different voltage sag and
@@ -455,7 +522,7 @@ Before changing several things at once:
 | Current is rough, sawtoothed, or much noisier than on another board | Large capacitor directly on the INA186 output; wrong RC topology; long or high-impedance signal path; poor ground; bad solder; board noise | Identify the current amplifier and its output/ADC node. Compare the populated board with the schematic and amplifier datasheet. Scope the amplifier output and ADC input while current changes. | Remove a capacitor that sits directly from the amplifier output to ground. If filtering is required, use the series-isolated form `1 k -> ADC node`, with `100 nF` from that node to ground. Keep the sense path short and referenced to a clean ground. Recalibrate afterward. |
 | Current is still rough with `ibat_lpf_period=10` | The 1 Hz software filter is hiding rather than curing the electrical noise; sensor output oscillation or poor wiring remains | Temporarily set `ibat_lpf_period=1` for diagnosis and compare the unfiltered-looking response. Check the amplifier supply, ground, output loading, and solder joints. | Repair the analog side. Return the filter to the value appropriate for the measurements; do not use a very fast filter as a permanent substitute for a clean signal. |
 | Current lags every throttle step by a similar amount | Normal Betaflight PT1 filtering; too slow a configured period | Confirm the actual `ibat_lpf_period`. Test with period `1` as a diagnostic. If every step shrinks by the same amount, the filter is contributing. | Tune the filter to the measurement need. Do not lower it blindly: that also exposes more noise. If the current sensor is accurate, calibrate and document the setting. |
-| A late ramp stays near zero current while voltage is already sagging | Amplifier saturation/recovery, output stage issue, sensor supply collapse, ADC input path, or a ramp-dependent recovery problem; a fixed filter acting alone is not enough | Verify the same profile: do the early ramps respond and only a later/large step stall? Scope the INA186 output and the FC ADC pin during the step. Measure sensor and ADC supply rails. Compare with an external current meter. | Repair the actual output/ADC path. Check the series resistor and capacitor placement, supply/decoupling, solder, and whether the previous high-current event left the output saturated. Replace a damaged sensor/board. Keep the software filter setting under control and rerun. |
+| A late ramp stays near zero current while voltage is already sagging | Disarmed battery detection lost on the previous voltage rebound, or a sensor/ADC fault | Check for zero cells or battery state 3 and inspect the preceding voltage spike. If detection stayed valid, measure the amplifier output, ADC input and reference. | Verify supply sink capability and braking transients first. Discard affected power and efficiency data. |
 | Current is always zero or does not change with load | `current_meter` set to none/virtual/wrong source; missing sensor connection; ADC pin mismatch; amplifier unpowered or damaged; current below offset | Read `current_meter`, `battery_meter`, and `diff`. Compare the ADC voltage with no load and with a modest external load. Check the external meter at the same time. | Select the board's real current source, repair the sensor/ADC connection, set the correct offset, and calibrate `ibata_scale`. If the amplifier output is pinned at a rail, inspect supply, shorts, and damage. |
 | Current calibration is wrong at the top or bottom of the range | Scale error, offset error, wrong current source, resistor/amplifier build mismatch | Measure a low-current zero/offset point and a steady moderate/high-current point with a suitable external meter. | Apply `ibata_offset` at zero and `ibata_scale` at a meaningful loaded current. Recheck at a second operating point. Do not calibrate gain using only the tiny low-throttle reading. |
 | Voltage sags much less or much more on one AIO | Different divider/scale, sense tap, filter, bulk capacitance, lead/connector drop, or actual power path | Put the same battery, leads, and load condition on both boards. Measure battery-pad voltage with a meter/scope and compare the FC value. Read `diff` and compare `vbat_scale`, `vbat_divider`, `vbat_multiplier`, and `vbat_display_lpf_period`. | Calibrate each board separately. Fix the power path or sense tap if the external reading differs at the same physical point. Treat the boards as different hardware revisions/configurations, not interchangeable sensors. |

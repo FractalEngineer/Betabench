@@ -49,9 +49,50 @@ test("a missed log rate links to the serial option without enabling it", async (
   );
   await expect(rate).toHaveCSS("color", "rgb(255, 163, 71)");
   await page.getByRole("button", { name: /Raise the serial/ }).click();
-  const option = page.getByLabel("Serial task 500 Hz");
+  const option = page.getByRole("checkbox", { name: "Serial task (Hz)" });
   await expect(option).toBeFocused();
   await expect(option).not.toBeChecked();
+});
+test("Calibration dev mode extends only the session log rate", async ({
+  page,
+}) => {
+  await page.goto("");
+  const logRate = page.getByLabel("Log rate", { exact: true });
+  const calibration = page.getByRole("button", {
+    name: "Calibration",
+    exact: true,
+  });
+  const bench = page.getByRole("button", { name: "Test bench", exact: true });
+  const dev = page.getByRole("button", { name: "Dev mode" });
+  await logRate.fill("35");
+  await calibration.click();
+  await expect(dev).toHaveAttribute("aria-pressed", "false");
+  await dev.click();
+  await expect(dev).toHaveAttribute("aria-pressed", "true");
+  await bench.click();
+  await expect(logRate).toHaveAttribute("max", "100");
+  await expect(logRate).toHaveValue("35");
+  await logRate.fill("75");
+  await expect(page.getByTestId("log-sample-count")).toHaveText(
+    "2,100 samples",
+  );
+  await logRate.press("End");
+  await expect(logRate).toHaveValue("100");
+  await expect(page.getByTestId("log-sample-count")).toHaveText(
+    "2,800 samples",
+  );
+  await calibration.click();
+  await dev.click();
+  await bench.click();
+  await expect(logRate).toHaveAttribute("max", "50");
+  await expect(logRate).toHaveValue("35");
+  await calibration.click();
+  await dev.click();
+  await bench.click();
+  await logRate.fill("95");
+  await page.reload();
+  await expect(logRate).toHaveAttribute("max", "50");
+  await expect(logRate).toHaveValue("35");
 });
 test("simulator, profile editing, run, history, calibration and exports", async ({
   page,

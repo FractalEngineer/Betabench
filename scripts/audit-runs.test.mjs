@@ -35,6 +35,35 @@ test("reports actual delays and separates mandatory points from grid loss", () =
   assert.equal(a.exactUniformGridHz, null);
 });
 
+test("recognizes intermediate dev rates on fractional time grids", () => {
+  const r = example();
+  r.sampleRateHz = 75;
+  r.profile.points.splice(1, 1);
+  r.samples = Array.from({ length: 8 }, (_, i) => ({
+    throttle: 0,
+    t: (i * 1000) / 75,
+  }));
+  const result = audit(r);
+  assert.equal(result.coverage.missedGrid, 0);
+  assert.equal(result.exactUniformGridHz, 75);
+});
+
+test("counts 100 Hz slots when two replies arrive in one USB packet", () => {
+  const r = example();
+  r.sampleRateHz = 100;
+  r.profile.points.splice(1, 1);
+  r.samples = Array.from({ length: 10 }, (_, i) => ({
+    throttle: 0,
+    t: i * 10,
+    acquiredTimeMs: 20 + 20 * Math.floor(i / 2),
+  }));
+  const result = audit(r);
+  assert.equal(result.coverage.missedGrid, 0);
+  assert.equal(result.exactUniformGridHz, 100);
+  assert.equal(result.simultaneousCompletions, 5);
+  assert.ok(result.completionHz > 0);
+});
+
 test("retains clock reversals, counts held and unseen HX sequences across timer wrap", () => {
   const r = example();
   const seq = [8, 9, 9, 11, 12, 13];
