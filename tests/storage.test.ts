@@ -37,6 +37,7 @@ describe("local results", () => {
     const r = run();
     r.samples[0].current = 1.25;
     r.samples[0].rpm = [2100, 0];
+    r.samples[0].reportedRpm = [2110, 0, 0, 0];
     r.samples[0].escTemperature = [42, 40];
     r.samples[0].batteryTimeMs = 12;
     r.samples[0].motorTelemetryTimeMs = 15;
@@ -53,6 +54,9 @@ describe("local results", () => {
     expect(text.split("\r\n")[1]).toContain(',,"1.25",');
     expect(text.split("\r\n")[1]).toContain('"2100;0","42;40"');
     expect(text.split("\r\n")[1]).toContain('"0;250","0;4"');
+    expect(text.split("\r\n")[0]).toMatch(/,reported_rpm$/);
+    expect(text.split("\r\n")[1]).toMatch(/,"2110;0;0;0"$/);
+    expect(text).not.toContain("aligned_");
     expect(text).not.toContain("undefined");
   });
   it("names downloads from sanitized notes with safe fallbacks", () => {

@@ -24,6 +24,9 @@ const sample: Sample = {
 describe("chart timeline", () => {
   it("plots each stream at its own acquisition time and falls back to t", () => {
     expect(metricTimeMs(sample, "throttle")).toBe(1000);
+    expect(metricTimeMs({ ...sample, commandIssuedMs: 1002 }, "throttle")).toBe(
+      1002,
+    );
     expect(metricTimeMs(sample, "voltage")).toBe(960);
     expect(metricTimeMs(sample, "current")).toBe(960);
     expect(metricTimeMs(sample, "power")).toBe(960);
@@ -71,7 +74,7 @@ describe("chart efficiency", () => {
     expect(low).toBeLessThan(full);
     expect(full).toBe(10);
   });
-  it("smooths narrow efficiency spikes with a centered time window", () => {
+  it("does not average future thrust into efficiency when Smooth is off", () => {
     const points = [
       [0, 0, 0],
       [20, 10, 0.5],
@@ -88,10 +91,9 @@ describe("chart efficiency", () => {
       power,
     }));
     const values = efficiencySeries(points);
-    expect(values[2]).toBeCloseTo((0 + 0 + 6 + 5 + 6 + 0) / 6, 6);
-    expect(values[2]).toBeLessThan(6);
+    expect(values).toEqual([0, 0, 6, 5, 6, 0]);
   });
-  it("pairs thrust with power interpolated at the load-cell timestamp", () => {
+  it("pairs thrust with the latest power available at the load-cell timestamp", () => {
     const points: Sample[] = [
       {
         t: 0,
@@ -106,17 +108,42 @@ describe("chart efficiency", () => {
         t: 500,
         batteryTimeMs: 500,
         hxTimeMs: 250,
-        throttle: 50,
+        throttle: 0,
         outputs: [],
         thrustG: 15,
         power: 50,
       },
     ];
-    expect(efficiencySeries(points)[1]).toBeCloseTo(15 / 30, 6);
+    expect(efficiencySeries(points)[1]).toBeCloseTo(15 / 10, 6);
   });
 });
 
 describe("chart smoothing", () => {
+  it("keeps delayed measurements and held RPM behind a throttle step", () => {
+    const rows = Array.from({ length: 31 }, (_, i) => {
+      const t = i * 20;
+      return {
+        t,
+        outputs: [],
+        commandIssuedMs: t + 2,
+        throttle: t < 300 ? 3.5 : 50,
+        batteryTimeMs: t + 6,
+        hxTimeMs: t - 5,
+        motorTelemetryTimeMs: Math.floor(t / 100) * 100 - 10,
+        current: t < 340 ? 0 : 3,
+        power: t < 340 ? 0 : 12,
+        thrustG: t < 360 ? 0 : 24,
+        rpm: [t < 400 ? 2000 : 14000],
+      };
+    });
+    for (const result of [rows, smoothChartSamples(rows)]) {
+      expect(result.find((r) => r.current)?.t).toBe(340);
+      expect(result.find((r) => r.thrustG)?.t).toBe(360);
+      expect(result.find((r) => (r.rpm?.[0] ?? 0) > 2000)?.t).toBe(400);
+      expect(efficiencySeries(result).findIndex((v) => !!v)).toBe(18);
+    }
+  });
+
   it("preserves linear ramps and centers a symmetric spike", () => {
     const times = Array.from({ length: 9 }, (_, index) => index * 100);
     const line = smoothValues(
@@ -140,6 +167,7 @@ describe("chart smoothing", () => {
     const build = (sampleTime: (index: number) => number) =>
       Array.from({ length: 9 }, (_, index) => ({
         t: sampleTime(index),
+        commandIssuedMs: index * 100,
         batteryTimeMs: index * 100,
         hxTimeMs: index * 100,
         motorTelemetryTimeMs: index * 100,
@@ -166,11 +194,12 @@ describe("chart smoothing", () => {
     expect(sparse.map((sample) => sample.escTemperature?.[0])).toEqual(
       dense.map((sample) => sample.escTemperature?.[0]),
     );
-    expect(sparse[4].current).toBeCloseTo(7, 6);
-    expect(sparse[4].power).toBeCloseTo(14, 6);
-    expect(sparse[4].thrustG).toBeCloseTo(7, 6);
-    expect(sparse[4].rpm?.[0]).toBeCloseTo(700, 6);
-    expect(sparse[4].escTemperature?.[0]).toBeCloseTo(34, 6);
+    expect(sparse[3].current).toBe(0);
+    expect(sparse[4].current).toBe(10);
+    expect(sparse[4].power).toBe(20);
+    expect(sparse[4].thrustG).toBe(10);
+    expect(sparse[4].rpm?.[0]).toBe(1000);
+    expect(sparse[4].escTemperature?.[0]).toBe(40);
     expect(sparse[4].throttle).toBe(50);
     expect(sparse.map((sample) => sample.t)).toEqual(
       build((index) => index * 1000).map((sample) => sample.t),

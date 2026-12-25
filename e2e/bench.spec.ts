@@ -34,6 +34,7 @@ test("a missed log rate links to the serial option without enabling it", async (
           ],
         },
         sampleRateHz: 25,
+        achievedSampleRateHz: 20,
         samples: [0, 50, 100, 150].map((t) => ({
           t,
           throttle: 0,

@@ -639,7 +639,9 @@ export class FlightController implements BenchDevice {
         throw Error("FC armed during motor test");
     }
     const motorTelemetry = byCommand.get(MSP.MOTOR_TELEMETRY);
-    if (motorTelemetry) this.applyMotorTelemetry(motorTelemetry);
+    const reportedRpm = motorTelemetry
+      ? this.applyMotorTelemetry(motorTelemetry)
+      : undefined;
     const { voltage, current, reportedCurrent, cellCount, batteryState } =
       decodeBatteryState(
         battery.payload,
@@ -655,12 +657,7 @@ export class FlightController implements BenchDevice {
       hxResponseAt = hxReply.receivedAt;
       hx = decodeHxSample(hxReply.payload, this.calibration);
     }
-    const now = performance.now();
     const hxAgeMs = "hxAgeMs" in hx ? hx.hxAgeMs : undefined;
-    const motorTelemetryAge =
-      this.lastMotorTelemetryAt === undefined
-        ? undefined
-        : now - this.lastMotorTelemetryAt;
     return {
       voltage,
       current,
@@ -674,15 +671,16 @@ export class FlightController implements BenchDevice {
       outputs: [],
       ...this.motorTelemetry,
       ...hx,
-      sourceAgeMs: {
-        battery: now - batteryAt,
-        motorTelemetry: motorTelemetryAge,
+      reportedRpm,
+      sourceTimeMs: {
+        battery: batteryAt,
+        motorTelemetry: this.lastMotorTelemetryAt,
         hx:
           hxAgeMs === undefined ||
           hxAgeMs === 0xffffffff ||
           hxResponseAt === undefined
             ? undefined
-            : hxAgeMs + (now - hxResponseAt),
+            : hxResponseAt - hxAgeMs,
       },
     };
   }
@@ -708,7 +706,6 @@ export class FlightController implements BenchDevice {
       this.identity.motorTelemetrySupported = false;
       return;
     }
-    this.lastMotorTelemetryAt = reply.receivedAt;
     const data = reply.payload;
     const n = data[0];
     if (n !== this.identity.motorCount || data.length !== 1 + n * 13) {
@@ -728,11 +725,13 @@ export class FlightController implements BenchDevice {
         temperature: data[record + 6],
       });
     }
+    this.lastMotorTelemetryAt = reply.receivedAt;
     this.motorTelemetry = this.escTelemetryConditioner.update(
       readings,
       this.commandedOutputs,
       reply.receivedAt,
     );
+    return readings.map((reading) => reading.rpm);
   }
 
   private async capture() {

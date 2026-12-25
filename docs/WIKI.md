@@ -355,15 +355,18 @@ end can therefore represent the final USB delivery.
 
 `sampleRequestedMs` measures when the page submitted the sensor request.
 `acquiredTimeMs` measures when it finished. Several replies can arrive
-together. The completed plot uses FC microsecond differences to space HX
-readings. It estimates the offset from the request and arrival times minus
-HX age in two-second windows. This estimates readout time, with uncertainty
-from transport and age quantization. JSON retains the original readings.
-CSV adds aligned timestamps alongside the originals. Earlier worker runs
-with a negative initial command and acquisition are displayed relative
-to the first command. Timestamps previously clipped to zero remain uncertain.
+together. The recorder timestamps replies on the same browser clock as
+motor commands and subtracts the reported HX711 age for load-cell readings.
+USB delivery and age quantization still limit accuracy. History and CSV
+use the recorded timestamps directly. A new motor telemetry packet stores
+the FC RPM values in `reportedRpm` (`reported_rpm` in CSV). This field stays
+empty between updates. The regular RPM trace holds the accepted value.
 The default 28 s profile displays all points at both 50 and 100 Hz.
-Turn off centered smoothing to inspect the onset of a step.
+The chart holds each reading until the next update. When a centered
+average would cross the start of a throttle change after a hold or a
+reversal, the chart shows the original reading. This keeps later readings
+from appearing ahead of the command. Turn off **Smooth** to inspect raw
+sensor readings throughout a sweep.
 
 Each source retains its own timestamp:
 
@@ -371,7 +374,9 @@ Each source retains its own timestamp:
 - Thrust and efficiency use `hxTimeMs`, derived from the HX711 acquisition
   age.
 - RPM and ESC temperature use `motorTelemetryTimeMs`.
-- Throttle and profile timing use `t`.
+- Throttle uses the recorded browser dispatch time (`commandIssuedMs`),
+  falling back to the scheduled sample time (`t`) in older logs.
+  The FC may apply the command later.
 
 The charts plot each series on its applicable source time. CSV exports include
 `acquired_time_ms` and these per-source times, along with
@@ -426,9 +431,9 @@ stored and exported values remain in RPM.
   thrust and power below about 2 W is faded toward zero because small,
   quantized current readings make g/W meaningless near idle.
 - **Efficiency spikes at the start of a ramp** are primarily a low-power
-  division problem. The displayed efficiency is smoothed over a centered
-  400 ms window and fades smoothly from 0.5 W to 2 W. This removes display
-  noise; it does not make a low-current sensor accurate.
+  division problem. The chart pairs thrust with the latest power reading
+  at or before the load-cell timestamp and fades efficiency from 0.5 W
+  to 2 W. Only the optional sensor smoothing affects the inputs.
 - **A stair-stepped trace** can be the command/logging grid, the HX711's
   10/80 SPS conversion rate, or held 10 Hz ESC telemetry. It is not always an
   electrical problem. Compare the curve with the achieved rate and source
@@ -459,7 +464,7 @@ mechanical delay, and display calculation.
 | Current-meter roughness can originate before Betaflight's filter. | A slow `ibat_lpf_period` smooths an already poor signal. On the tested AIO, C29 (100 nF) was identified in the schematic directly from the INA186 output to ground, far above the amplifier's roughly 1 nF direct-capacitive-load limit. Removing C29 improved the reading, and a series-isolated RC filter improved it further. The amplifier datasheet and the actual board population matter more than a board's published schematic. |
 | Disarmed battery detection can interrupt current on a 1S bench. | A voltage rebound after the previous step can enter the USB voltage band. Betaflight can clear its cell count while still delivering valid voltage and HX data. See the battery detection check below. |
 | Load-cell timing has a physical floor. | HX711 conversions take about 90 ms at 10 SPS and are faster at 80 SPS when supported. Source timestamps align the samples, but mechanical thrust still lags electrical current and RPM. A stiff guided mount and a higher HX711 rate reduce the lag; firmware timing cannot eliminate it. |
-| Low-power efficiency is numerically unstable. | Betaflight reports current in 0.01 A steps, so near idle a tiny change in power produces a large change in g/W. The chart fades low-power efficiency to zero and smooths over 400 ms to make the useful part readable. A missing thrust or power sample remains a hole; a hardware fault must be fixed at the sensor or wiring. |
+| Low-power efficiency is numerically unstable. | Betaflight reports current in 0.01 A steps, so near idle a tiny change in power produces a large change in g/W. The chart fades low-power efficiency to zero to make the useful part readable. A missing thrust or power sample remains a hole; a hardware fault must be fixed at the sensor or wiring. |
 | Two AIOs are not interchangeable voltage references. | Boards of the same general family can differ in voltage divider and scale, sense tap location, input filtering, bulk capacitance, battery leads, and board revision. Compare `diff`, calibration, external-meter readings, and the actual power path before calling a voltage curve a board defect. A spike after throttle cut can come from bus inductance or regeneration at the sense point, not just the ADC. |
 | Measurement and safety are separate problems. | A clean trace does not protect the bench. Keep a physical cutoff, use restrained hardware, and treat USB-disconnect motor stop as a firmware feature with a version requirement, not as the primary safety mechanism. |
 
@@ -481,9 +486,7 @@ alert and voltage threshold settings unchanged.
 
 Use `cellCount`, `batteryState` and `reportedCurrent` from the same MSP
 battery reply to verify this mechanism. Missing battery intervals leave
-current, power and efficiency blank. A warning for an older recording is
-inferred from an abrupt zero during a 1S rebound and recovery. The original
-values remain in the file. Verify actual voltage at the FC pads and check
+current, power and efficiency blank. Verify actual voltage at the FC pads and check
 the supply's ability to absorb regenerative braking energy before further
 powered testing. Avoid masking an overvoltage by raising battery limits.
 If the FC still reports a present battery throughout the dropout, scope the

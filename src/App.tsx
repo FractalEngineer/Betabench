@@ -69,12 +69,6 @@ import { MotorThrottleSlider } from "./MotorThrottleSlider";
 import { summarizeRun } from "./summary";
 import { COMMAND_HZ } from "./playback";
 import {
-  analysisSamples,
-  clockCorrectionMs,
-  missingBattery,
-  suspectedDropouts,
-} from "./capture";
-import {
   DEFAULT_LOG_HZ,
   DEV_MAX_LOG_HZ,
   MIN_LOG_HZ,
@@ -286,17 +280,19 @@ export default function App() {
             const raw = await device.sample();
             if (!cancelled && !runningRef.current) {
               const now = performance.now();
-              const { sourceAgeMs, ...s } = raw;
+              const { sourceTimeMs, ...s } = raw;
               liveStart.current ??= now;
               const t = now - liveStart.current;
-              const sourceTime = (ageMs: number | undefined) =>
-                ageMs === undefined ? undefined : Math.max(0, t - ageMs);
+              const sourceTime = (at: number | undefined) =>
+                at === undefined
+                  ? undefined
+                  : Math.max(0, at - liveStart.current!);
               const timed = {
                 ...s,
                 t,
-                batteryTimeMs: sourceTime(sourceAgeMs?.battery),
-                motorTelemetryTimeMs: sourceTime(sourceAgeMs?.motorTelemetry),
-                hxTimeMs: sourceTime(sourceAgeMs?.hx),
+                batteryTimeMs: sourceTime(sourceTimeMs?.battery),
+                motorTelemetryTimeMs: sourceTime(sourceTimeMs?.motorTelemetry),
+                hxTimeMs: sourceTime(sourceTimeMs?.hx),
                 throttle: Math.max(0, ...manualRef.current),
               };
               setSample(timed);
@@ -849,15 +845,7 @@ export default function App() {
   const estimatedSamples = expectedSampleCount(profile, targetHz);
   // The graph follows live telemetry until a run resets it, then holds the
   // recorded sequence until the user resumes.
-  const heldSamples = useMemo(
-    () =>
-      held && activeRun && held === activeRun.samples
-        ? analysisSamples(activeRun)
-        : held,
-    [held, activeRun],
-  );
-  const chartSamples =
-    heldSamples ?? (running && samples.length > 0 ? samples : live);
+  const chartSamples = held ?? (running && samples.length > 0 ? samples : live);
   const rateWarning =
     held !== undefined &&
     activeRun &&
@@ -919,7 +907,7 @@ export default function App() {
         id: run.id,
         name: `${run.profile.name} ${new Date(run.startedAt).toLocaleTimeString()}`,
         notes: run.notes.trim() || undefined,
-        samples: analysisSamples(run),
+        samples: run.samples,
         motors: [...run.selected].sort((a, b) => a - b),
       })),
     [selectedRuns],
@@ -1012,37 +1000,17 @@ export default function App() {
     );
   }
   function captureWarnings(run: Run) {
-    const shift = clockCorrectionMs(run);
-    const lost = run.samples.filter(missingBattery);
-    const suspect = lost.length ? [] : suspectedDropouts(run.samples);
+    const lost = run.samples.filter(
+      (s) =>
+        s.reportedCurrent !== undefined &&
+        (s.cellCount === 0 || s.batteryState === 3 || s.batteryState === 4),
+    );
+    if (!lost.length) return null;
     return (
-      <>
-        {shift > 0 && (
-          <span className="rate-hint">
-            Chart time corrected by +{shift.toFixed(1)} ms. Original recording
-            preserved.
-          </span>
-        )}
-        {lost.length > 0 && (
-          <span className="rate-hint">
-            FC lost battery detection at {(lost[0].t / 1000).toFixed(2)} s.
-            Current and power unavailable for {lost.length} samples. Check
-            supply rebound.
-          </span>
-        )}
-        {suspect.length > 0 && (
-          <span className="rate-hint">
-            Possible battery detection loss. Treat zero current at{" "}
-            {suspect
-              .map(
-                ({ start, end }) =>
-                  `${(start / 1000).toFixed(2)}–${(end / 1000).toFixed(2)} s`,
-              )
-              .join(", ")}{" "}
-            as suspect.
-          </span>
-        )}
-      </>
+      <span className="rate-hint">
+        FC lost battery detection at {(lost[0].t / 1000).toFixed(2)} s. Current
+        and power unavailable for {lost.length} samples. Check supply rebound.
+      </span>
     );
   }
   const stat = (

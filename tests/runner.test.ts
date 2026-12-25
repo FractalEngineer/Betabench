@@ -215,7 +215,7 @@ describe("run lifecycle", () => {
       expect(sample.t - sample.commandTimeMs!).toBeLessThan(10);
     }
   });
-  it("maps source completion ages onto the playback timeline", async () => {
+  it("preserves source timestamps when the sample promise resolves later", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     vi.spyOn(store, "saveRun").mockResolvedValue();
     vi.spyOn(store, "appendRun").mockResolvedValue();
@@ -230,7 +230,11 @@ describe("run lifecycle", () => {
       await new Promise((resolve) => setTimeout(resolve, 60));
       return {
         ...(await read()),
-        sourceAgeMs: { battery: 45, motorTelemetry: 30, hx: 20 },
+        sourceTimeMs: {
+          battery: performance.now() - 45,
+          motorTelemetry: performance.now() - 30,
+          hx: performance.now() - 20,
+        },
       };
     });
     const r = new RunController(d, presets[1], [0], "", () => {}, 50);

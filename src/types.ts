@@ -64,6 +64,7 @@ export type Sample = {
   voltage?: number;
   current?: number;
   power?: number;
+  reportedRpm?: number[];
   rpm?: (number | undefined)[];
   escTemperature?: (number | undefined)[];
   escTelemetryInvalidPct?: number[];
@@ -82,13 +83,14 @@ export type Sample = {
   latencyMs?: number;
   commandTimeMs?: number;
 };
-export type SourceAgeMs = {
+export type SourceTimeMs = {
   battery?: number;
   motorTelemetry?: number;
   hx?: number;
 };
 export type SampleMeasurement = Omit<Sample, "t" | "throttle"> & {
-  sourceAgeMs?: SourceAgeMs;
+  // Absolute performance.now() clock, converted once relative to run start.
+  sourceTimeMs?: SourceTimeMs;
 };
 export type Run = {
   timing?: "profile-monotonic-v1" | "profile-synchronous-v1";

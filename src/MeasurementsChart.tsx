@@ -94,7 +94,7 @@ export function MetricSelector({
       {onSmoothChange && (
         <label
           className="chart-smooth-toggle"
-          title={`Centered ${CHART_SMOOTH_WINDOW_MS} ms average. Turn off to inspect timing. Future samples can make a rise appear up to ${CHART_SMOOTH_WINDOW_MS / 2} ms early.`}
+          title={`Centered ${CHART_SMOOTH_WINDOW_MS} ms average. Shows original readings near throttle steps and ramp starts.`}
         >
           <input
             type="checkbox"
@@ -131,7 +131,6 @@ const seriesLabel = (series: ChartSeries) =>
   series.notes?.trim() || series.name;
 const metricUnit = (key: Metric, unit: LoadUnit) =>
   key === "thrustG" ? unit : metrics[key].unit;
-const EFFICIENCY_WINDOW_MS = 400;
 const EFFICIENCY_GATE_START_W = 0.5;
 const EFFICIENCY_GATE_FULL_W = 2;
 function smoothstep(start: number, end: number, value: number) {
@@ -268,10 +267,29 @@ function upperBound(values: number[], target: number) {
   }
   return low;
 }
+// Keep centered filtering on steady holds and continuous sweeps, but never
+// let a window borrow a response from the other side of a throttle edge.
+function throttleEdges(samples: Sample[]) {
+  const edges: number[] = [];
+  let previousDirection = 0;
+  for (let i = 1; i < samples.length; i++) {
+    const direction = Math.sign(samples[i].throttle - samples[i - 1].throttle);
+    if (direction && direction !== previousDirection)
+      edges.push(metricTimeMs(samples[i], "throttle"));
+    previousDirection = direction;
+  }
+  return edges;
+}
+
+function crossesEdge(edges: number[], start: number, end: number) {
+  return edges[upperBound(edges, start)] <= end;
+}
+
 export function smoothValues(
   times: number[],
   values: (number | undefined)[],
   windowMs: number,
+  edges: number[] = [],
 ) {
   const result = values.slice();
   if (!(windowMs > 0)) return result;
@@ -304,6 +322,8 @@ export function smoothValues(
     }
     const left = Math.max(0, upperBound(sortedTimes, start) - 1);
     const right = Math.max(left + 1, lowerBound(sortedTimes, end));
+    // Include both interpolation endpoints even for slow ESC updates.
+    if (crossesEdge(edges, sortedTimes[left], sortedTimes[right])) continue;
     let area = 0;
     let covered = 0;
     for (let i = left; i < right && i + 1 < sortedTimes.length; i++) {
@@ -333,6 +353,7 @@ export function smoothChartSamples(
   windowMs = CHART_SMOOTH_WINDOW_MS,
 ) {
   if (!(windowMs > 0) || samples.length < 2) return samples;
+  const edges = throttleEdges(samples);
   const batteryTimes = samples.map((sample) => metricTimeMs(sample, "voltage"));
   const hxTimes = samples.map((sample) => metricTimeMs(sample, "thrustG"));
   const motorTimes = samples.map((sample) => metricTimeMs(sample, "rpm"));
@@ -340,21 +361,25 @@ export function smoothChartSamples(
     batteryTimes,
     samples.map((sample) => sample.voltage),
     windowMs,
+    edges,
   );
   const current = smoothValues(
     batteryTimes,
     samples.map((sample) => sample.current),
     windowMs,
+    edges,
   );
   const power = smoothValues(
     batteryTimes,
     samples.map((sample) => sample.power),
     windowMs,
+    edges,
   );
   const thrustG = smoothValues(
     hxTimes,
     samples.map((sample) => sample.thrustG),
     windowMs,
+    edges,
   );
   const smoothChannel = (
     values: (sample: Sample) => (number | undefined)[] | undefined,
@@ -368,6 +393,7 @@ export function smoothChartSamples(
         motorTimes,
         samples.map((sample) => values(sample)?.[motor]),
         windowMs,
+        edges,
       ),
     );
   };
@@ -402,58 +428,16 @@ export function chartEfficiency(
   return (Math.max(0, sample.thrustG) / sample.power) * gate;
 }
 export function efficiencySeries(samples: Sample[]) {
-  const powerSeries: ChartSeries = { id: "", name: "", samples };
-  const times = samples.map((sample) => metricTimeMs(sample, "efficiency"));
-  const raw = samples.map((sample, index) => {
-    const power = interpolatedValue(
-      powerSeries,
-      times[index],
-      "power",
-      undefined,
-      "g",
-    );
-    return chartEfficiency({ thrustG: sample.thrustG, power });
-  });
-  const order = samples
-    .map((_, index) => index)
-    .sort((a, b) => times[a] - times[b]);
-  const sortedTimes = order.map((index) => times[index]);
-  const counts = new Array<number>(samples.length + 1).fill(0);
-  const sums = new Array<number>(samples.length + 1).fill(0);
-  for (let i = 0; i < order.length; i++) {
-    const value = raw[order[i]];
-    counts[i + 1] = counts[i] + (value === undefined ? 0 : 1);
-    sums[i + 1] = sums[i] + (value ?? 0);
-  }
-  const lower = (value: number) => {
-    let low = 0;
-    let high = sortedTimes.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (sortedTimes[middle] < value) low = middle + 1;
-      else high = middle;
-    }
-    return low;
-  };
-  const upper = (value: number) => {
-    let low = 0;
-    let high = sortedTimes.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (sortedTimes[middle] <= value) low = middle + 1;
-      else high = middle;
-    }
-    return low;
-  };
-  const half = EFFICIENCY_WINDOW_MS / 2;
-  return samples.map((sample, index) => {
-    if (sample.power === undefined || raw[index] === undefined)
-      return undefined;
-    const time = times[index];
-    const start = lower(time - half);
-    const end = upper(time + half);
-    const count = counts[end] - counts[start];
-    return count ? (sums[end] - sums[start]) / count : undefined;
+  // Only use power already observed when the load cell was read. Smooth,
+  // if selected, has already been applied to the two sensor streams.
+  const batteryTimes = samples.map((sample) => metricTimeMs(sample, "power"));
+  return samples.map((sample) => {
+    if (sample.power === undefined) return undefined;
+    const index = upperBound(batteryTimes, metricTimeMs(sample, "thrustG")) - 1;
+    return chartEfficiency({
+      thrustG: sample.thrustG,
+      power: samples[index]?.power,
+    });
   });
 }
 function measurementValue(
@@ -486,9 +470,9 @@ export function metricTimeMs(sample: Sample, key: Metric) {
   if (key === "voltage" || key === "current" || key === "power")
     return sample.batteryTimeMs ?? sample.t;
   if (isMotorMetric(key)) return sample.motorTelemetryTimeMs ?? sample.t;
-  return sample.t;
+  return sample.commandIssuedMs ?? sample.t;
 }
-function interpolatedValue(
+function valueAtTime(
   series: ChartSeries,
   timeMs: number,
   key: Metric,
@@ -502,7 +486,7 @@ function interpolatedValue(
     key === "efficiency" && series._efficiency
       ? series._efficiency[index]
       : measurementValue(samples[index], key, motor, unit);
-  if (timeMs <= timeAt(0)) return valueAt(0);
+  if (timeMs < timeAt(0)) return undefined;
   if (timeMs >= timeAt(samples.length - 1)) return valueAt(samples.length - 1);
   let low = 0;
   let high = samples.length - 1;
@@ -511,16 +495,7 @@ function interpolatedValue(
     if (timeAt(middle) < timeMs) low = middle + 1;
     else high = middle;
   }
-  const start = valueAt(low - 1);
-  const end = valueAt(low);
-  if (key === "throttle") return timeMs < timeAt(low) ? start : end;
-  if (start === undefined || end === undefined) return undefined;
-  const startTime = timeAt(low - 1);
-  const endTime = timeAt(low);
-  const span = endTime - startTime;
-  if (span <= 0) return end;
-  const ratio = Math.max(0, Math.min(1, (timeMs - startTime) / span));
-  return start + (end - start) * ratio;
+  return valueAt(timeMs < timeAt(low) ? low - 1 : low);
 }
 function formatMeasurement(value: number | undefined, key: Metric) {
   if (value === undefined) return "—";
@@ -836,7 +811,7 @@ function CanvasChart({
           continue;
         }
         if (drawing) {
-          if (metric === "throttle") context.lineTo(px, previousY);
+          context.lineTo(px, previousY);
           context.lineTo(px, py);
         } else context.moveTo(px, py);
         previousY = py;
@@ -899,7 +874,7 @@ function CanvasChart({
           if (!yScale) continue;
           if (isMotorMetric(key)) {
             for (const motor of item.motors ?? []) {
-              const value = interpolatedValue(item, timeMs, key, motor, unit);
+              const value = valueAtTime(item, timeMs, key, motor, unit);
               if (value === undefined) continue;
               const y = yScale(value);
               if (y === undefined) continue;
@@ -912,7 +887,7 @@ function CanvasChart({
               context.stroke();
             }
           } else {
-            const value = interpolatedValue(item, timeMs, key, undefined, unit);
+            const value = valueAtTime(item, timeMs, key, undefined, unit);
             if (value === undefined) continue;
             const y = yScale(value);
             if (y === undefined) continue;
@@ -1039,7 +1014,7 @@ function ChartCursor({
           active.flatMap((key) => {
             if (isMotorMetric(key)) {
               return (s.motors ?? []).flatMap((motor) => {
-                const value = interpolatedValue(s, timeMs, key, motor, unit);
+                const value = valueAtTime(s, timeMs, key, motor, unit);
                 return value === undefined
                   ? []
                   : [
@@ -1053,7 +1028,7 @@ function ChartCursor({
                     ];
               });
             }
-            const value = interpolatedValue(s, timeMs, key, undefined, unit);
+            const value = valueAtTime(s, timeMs, key, undefined, unit);
             return value === undefined
               ? []
               : [
@@ -1106,7 +1081,7 @@ function ChartTooltip({
     .map((row) => ({
       ...row,
       values: series.map((s) =>
-        interpolatedValue(s, timeMs, row.metric, row.motor, unit),
+        valueAtTime(s, timeMs, row.metric, row.motor, unit),
       ),
     }))
     .filter((row) => row.values.some((value) => value !== undefined));
@@ -1794,7 +1769,7 @@ export function MeasurementsChart({
                       name={`${seriesLabel(s)} · ${metrics[key].label} (${metricUnit(key, unit)})`}
                       data={linePoints(key)}
                       dataKey={key}
-                      type={key === "throttle" ? "stepAfter" : "linear"}
+                      type="stepAfter"
                       yAxisId={key}
                       stroke={metrics[key].color}
                       strokeDasharray={strokeDasharray}
@@ -1819,6 +1794,7 @@ export function MeasurementsChart({
                           ...q,
                           value: measurementValue(q, key, motor, unit),
                         }))}
+                        type="stepAfter"
                         dataKey="value"
                         yAxisId={key}
                         stroke={metrics[key].color}

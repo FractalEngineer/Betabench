@@ -372,7 +372,16 @@ describe("stock capability discovery", () => {
     expect(samples.at(-1)!.escTemperature![0]).toBe(43);
     expect(samples.at(-1)!.escTelemetryInvalidPct).toEqual([0, 0, 0, 0]);
     expect(samples.at(-1)!.escTelemetryRejected).toEqual([0, 0, 0, 0]);
-    expect(samples[1].sourceAgeMs?.motorTelemetry).toBe(50);
+    expect(samples.map((s) => s.sourceTimeMs?.motorTelemetry)).toEqual([
+      0, 0, 100, 100, 200,
+    ]);
+    expect(samples.map((s) => s.reportedRpm?.[0])).toEqual([
+      1000,
+      undefined,
+      2000,
+      undefined,
+      3000,
+    ]);
     const requested = batch.mock.calls.flatMap(([frames]) =>
       frames.map((entry) => entry.command),
     );
@@ -380,7 +389,7 @@ describe("stock capability discovery", () => {
     expect(requested.filter((c) => c === MSP.STATUS)).toHaveLength(1);
     expect(requested.filter((c) => c === MSP.BATTERY)).toHaveLength(5);
   });
-  it("reports how old each serialized source is when a sample completes", async () => {
+  it("timestamps each serialized source independently of batch completion", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const motorConfig = new Uint8Array(10);
     motorConfig[6] = 4;
@@ -451,10 +460,10 @@ describe("stock capability discovery", () => {
     const pending = d.sample();
     await vi.runAllTimersAsync();
     const measured = await pending;
-    expect(measured.sourceAgeMs).toEqual({
-      battery: 20,
+    expect(measured.sourceTimeMs).toEqual({
+      battery: 10,
       motorTelemetry: 15,
-      hx: 5,
+      hx: 25,
     });
   });
   it("keeps the last good ESC readings when an optional payload is malformed", async () => {
@@ -500,6 +509,8 @@ describe("stock capability discovery", () => {
     const held = await d.sample();
     expect(held.escTelemetryRejected).toEqual([8, 8, 8, 8]);
     expect(held.escTelemetryInvalidPct).toEqual([10000, 10000, 10000, 10000]);
+    expect(held.reportedRpm).toBeUndefined();
+    expect(held.sourceTimeMs?.motorTelemetry).toBe(0);
     expect(held.rpm).toEqual([1000, 1001, 1002, 1003]);
     expect(held.escTemperature).toEqual([60, 61, 62, 63]);
   });

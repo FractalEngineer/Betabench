@@ -1,8 +1,7 @@
 import { openDB } from "idb";
 import type { Profile, Run, Sample } from "./types";
 import { validateProfile } from "./profiles";
-import { achievedSampleRateHz, sampleAcquiredMs } from "./timing";
-import { analysisSamples } from "./capture";
+import { sampleAcquiredMs } from "./timing";
 let connection: ReturnType<typeof openDB> | undefined;
 const db = () =>
   (connection ??= openDB("betabench", 3, {
@@ -42,12 +41,6 @@ export const store = {
           (chunk: { samples: Sample[] }) => chunk.samples,
         );
         delete r.sampleCount;
-      }
-      // Older logs predate the achieved-rate stamp; derive it from the samples
-      // so history never presents the requested rate as the logged one.
-      if (r.achievedSampleRateHz === undefined) {
-        const rate = achievedSampleRateHz(r.samples);
-        if (rate !== undefined) r.achievedSampleRateHz = rate;
       }
     }
     return runs.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
@@ -123,7 +116,6 @@ export function exportFilename(run: Run, extension: "csv" | "json") {
   return `${base || run.id}.${extension}`;
 }
 export function csv(run: Run) {
-  const aligned = analysisSamples(run);
   const quote = (v: unknown) =>
     v === undefined || v === null ? "" : `"${String(v).replaceAll('"', '""')}"`;
   const head = [
@@ -158,14 +150,11 @@ export function csv(run: Run) {
     "cell_count",
     "battery_state",
     "reported_current_A",
-    "aligned_hx_time_ms",
-    "aligned_battery_time_ms",
-    "aligned_motor_telemetry_time_ms",
-    "aligned_command_issued_ms",
+    "reported_rpm",
   ];
   return [
     head.join(","),
-    ...run.samples.map((s, i) => {
+    ...run.samples.map((s) => {
       return [
         s.t,
         sampleAcquiredMs(s),
@@ -198,10 +187,7 @@ export function csv(run: Run) {
         s.cellCount,
         s.batteryState,
         s.reportedCurrent,
-        aligned[i].hxTimeMs,
-        aligned[i].batteryTimeMs,
-        aligned[i].motorTelemetryTimeMs,
-        aligned[i].commandIssuedMs,
+        s.reportedRpm?.join(";"),
       ]
         .map(quote)
         .join(",");
@@ -274,6 +260,15 @@ export function validateRun(value: unknown): Run {
     ] as const)
       if (s[key] !== undefined && !Number.isFinite(s[key]))
         throw Error("Invalid measurement value");
+    if (
+      s.reportedRpm !== undefined &&
+      (!Array.isArray(s.reportedRpm) ||
+        s.reportedRpm.length !== r.identity.motorCount ||
+        !s.reportedRpm.every(
+          (rpm) => Number.isInteger(rpm) && rpm >= 0 && rpm <= 0xffffffff,
+        ))
+    )
+      throw Error("Invalid reported RPM");
     for (const key of ["rpm", "escTemperature"] as const)
       if (
         s[key] !== undefined &&

@@ -162,7 +162,7 @@ export class RunController {
       this.outputs = Array(this.device.identity.motorCount).fill(1000);
       this.transmitted = [...this.outputs];
       const initialMeasurement = await this.device.sample();
-      const { sourceAgeMs: _initialSourceAgeMs, ...initial } =
+      const { sourceTimeMs: _initialSourceTimeMs, ...initial } =
         initialMeasurement;
       if (this.halted) {
         await this.device.stop();
@@ -372,7 +372,7 @@ export class RunController {
       if (sampleTime <= (this.run.samples.at(-1)?.t ?? -Infinity))
         throw Error("Out-of-order telemetry sample");
       const outputs = delivered ? [...delivered] : [...this.transmitted];
-      const { sourceAgeMs, ...measurement } = rawMeasurement;
+      const { sourceTimeMs, ...measurement } = rawMeasurement;
       if (now - this.lastTelemetry > 500) {
         await this.stop("Telemetry gap exceeded 500 ms");
         return;
@@ -384,9 +384,9 @@ export class RunController {
         if (!this.draining) return;
       }
       const latencyMs = acquiredTimeMs - sampleTime;
-      const sourceTime = (ageMs: number | undefined) =>
-        ageMs === undefined ? undefined : Math.max(0, acquiredTimeMs - ageMs);
-      let hxTimeMs = sourceTime(sourceAgeMs?.hx);
+      const sourceTime = (at: number | undefined) =>
+        at === undefined ? undefined : Math.max(0, at - this.started!);
+      let hxTimeMs = sourceTime(sourceTimeMs?.hx);
       const previous = this.run.samples.at(-1);
       if (
         hxTimeMs !== undefined &&
@@ -400,8 +400,8 @@ export class RunController {
         t: sampleTime,
         sampleRequestedMs,
         acquiredTimeMs,
-        batteryTimeMs: sourceTime(sourceAgeMs?.battery),
-        motorTelemetryTimeMs: sourceTime(sourceAgeMs?.motorTelemetry),
+        batteryTimeMs: sourceTime(sourceTimeMs?.battery),
+        motorTelemetryTimeMs: sourceTime(sourceTimeMs?.motorTelemetry),
         hxTimeMs,
         commandTimeMs,
         commandIssuedMs: command?.issuedMs,
