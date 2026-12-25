@@ -87,7 +87,7 @@ describe("run lifecycle", () => {
     const starting = r.start();
     await vi.advanceTimersByTimeAsync(3001 + setup);
     await starting;
-    return { r, motors };
+    return { r, motors, reads: vi.mocked(d.sample) };
   }
 
   it.each([
@@ -104,7 +104,7 @@ describe("run lifecycle", () => {
   ])(
     "keeps one playback origin at %i Hz with %i ms reads and %i ms preflight",
     async (rate, latency, setup) => {
-      const { r, motors } = await playback(rate, latency, setup);
+      const { r, motors, reads } = await playback(rate, latency, setup);
       await vi.advanceTimersByTimeAsync(28500);
       expect(r.run.state).toBe("complete");
       expect(r.run.timing).toBe("profile-synchronous-v1");
@@ -114,7 +114,13 @@ describe("run lifecycle", () => {
         maxCommandDelayMs: 0,
       });
       const samples = r.run.samples;
-      if (!latency) expect(samples).toHaveLength(rate * 28);
+      if (!latency) {
+        expect(samples).toHaveLength(rate * 28);
+        const polls = reads.mock.calls
+          .slice(1)
+          .filter((args: unknown[]) => args[0] === true);
+        expect(polls).toHaveLength(Math.min(50, rate) * 28);
+      }
       expect(samples[0]).toMatchObject({
         t: 0,
         commandTimeMs: 0,
@@ -328,7 +334,7 @@ describe("run lifecycle", () => {
         }
         maxPending = Math.max(maxPending, ++pending);
         const now = performance.now();
-        const wait = Math.ceil((now + 9) / 16) * 16 - now;
+        const wait = Math.ceil((now + (rate === 100 ? 19 : 9)) / 16) * 16 - now;
         await new Promise((resolve) => setTimeout(resolve, wait));
         pending--;
         return result;
@@ -342,14 +348,20 @@ describe("run lifecycle", () => {
       });
       vi.spyOn(d, "stop").mockImplementation(async () => {
         stoppedAt = performance.now();
-        await new Promise((resolve) => setTimeout(resolve, 32));
+        await new Promise((resolve) => setTimeout(resolve, 40));
       });
       const r = new RunController(d, presets[0], [1], "", () => {}, rate);
       void r.start();
       await vi.advanceTimersByTimeAsync(31200);
       expect(stoppedAt - firstCommandAt).toBe(28000);
       expect(r.run.state).toBe("complete");
-      expect(maxPending).toBe(rate === 100 ? 3 : 2);
+      expect(
+        vi
+          .mocked(d.sample)
+          .mock.calls.slice(1)
+          .filter((args: unknown[]) => args[0] === true),
+      ).toHaveLength(1400);
+      expect(maxPending).toBe(rate === 100 ? 4 : 2);
       expect(r.run.samples).toHaveLength(rate * 28);
       expect(r.run.playback?.commandCount).toBe(2800);
       r.run.samples.forEach((s, i) => {

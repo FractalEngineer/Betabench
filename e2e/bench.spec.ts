@@ -65,6 +65,10 @@ test("Calibration dev mode extends only the session log rate", async ({
   });
   const bench = page.getByRole("button", { name: "Test bench", exact: true });
   const dev = page.getByRole("button", { name: "Dev mode" });
+  await expect(dev).toBeVisible();
+  await dev.click();
+  await expect(logRate).toHaveAttribute("max", "100");
+  await dev.click();
   await logRate.fill("35");
   await calibration.click();
   await expect(dev).toHaveAttribute("aria-pressed", "false");
@@ -118,7 +122,7 @@ test("simulator, profile editing, run, history, calibration and exports", async 
   const sampleCount = page.getByTestId("log-sample-count");
   const logRateReading = page.locator(".log-rate-reading");
   await expect(logRate).toHaveValue("25");
-  await expect(logRateReading).toHaveText("Log rate: 25Hz / 0.04s");
+  await expect(logRateReading).toHaveText("Log rate: 25Hz / 40 ms");
   await expect(sampleCount).toHaveText("700 samples");
   await expect(logRate).toHaveAttribute("min", "5");
   await expect(logRate).toHaveAttribute("max", "50");
@@ -133,7 +137,7 @@ test("simulator, profile editing, run, history, calibration and exports", async 
   await logRate.focus();
   await logRate.press("End");
   await expect(logRate).toHaveValue("50");
-  await expect(logRateReading).toHaveText("Log rate: 50Hz / 0.02s");
+  await expect(logRateReading).toHaveText("Log rate: 50Hz / 20 ms");
   await expect(sampleCount).toHaveText("1,400 samples");
   await logRate.press("Home");
   await expect(sampleCount).toHaveText("140 samples");
@@ -141,7 +145,7 @@ test("simulator, profile editing, run, history, calibration and exports", async 
   await logRate.press("ArrowRight");
   await logRate.press("ArrowRight");
   await expect(logRate).toHaveValue("20");
-  await expect(logRateReading).toHaveText("Log rate: 20Hz / 0.05s");
+  await expect(logRateReading).toHaveText("Log rate: 20Hz / 50 ms");
   await expect(sampleCount).toHaveText("560 samples");
   await page
     .getByRole("combobox", { name: "Throttle profile", exact: true })
@@ -312,7 +316,7 @@ test("ESC telemetry follows the selected motors with numbered readings", async (
     "ESC temp",
   ]);
   await expect(
-    page.locator(".metric-selector label:not(.chart-smooth-toggle)"),
+    page.locator(".metric-selector label:not(.chart-smoothing)"),
   ).toHaveText([
     "Throttle (%)",
     "Voltage (V)",
@@ -453,18 +457,7 @@ test("history comparison notes pick order, hover deltas and peak snapshots", asy
   expect(Math.abs(reservedAfter!.height - reservedBefore!.height)).toBeLessThan(
     1,
   );
-  await expect(
-    page.locator(
-      '.history-panel .chart .recharts-line-curve[stroke-dasharray="7 4"]',
-    ),
-  ).not.toHaveCount(0);
-  await expect(
-    page.locator(
-      '.history-panel .chart .recharts-line-curve[stroke-dasharray="2 3"]',
-    ),
-  ).not.toHaveCount(0);
-
-  const chart = page.locator(".history-panel .chart .recharts-wrapper");
+  const chart = page.locator(".history-panel .chart canvas.live-canvas");
   await chart.scrollIntoViewIfNeeded();
   const box = await chart.boundingBox();
   expect(box).not.toBeNull();
@@ -500,6 +493,9 @@ test("history comparison notes pick order, hover deltas and peak snapshots", asy
   await expect(
     page.locator(".history-panel .chart-pointer-tooltip"),
   ).toBeVisible();
+  await expect(page.locator(".history-panel .chart-pointer-delta")).toHaveText(
+    /Δ (?:[+-]?[0-9.]+%|—) · Δt [+-]?[0-9.]+ ms/,
+  );
   await page.locator(".history-panel .chart-pin-shield").click({
     position: { x: 12, y: 12 },
   });
@@ -514,21 +510,28 @@ test("history comparison notes pick order, hover deltas and peak snapshots", asy
   await reset.click();
   await expect(reset).toHaveCount(0);
 
-  const linePaths = page.locator(".history-panel .chart .recharts-line-curve");
-  const beforeSmooth = await linePaths.evaluateAll((lines) =>
-    lines.map((line) => line.getAttribute("d")).join("|"),
-  );
-  await page
+  const plotImage = () =>
+    chart.evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL());
+  const beforeSmooth = await plotImage();
+  const smoothing = page
     .locator(".history-panel")
-    .getByLabel("Smooth sensor traces", { exact: true })
-    .check();
+    .getByRole("slider", { name: "Smooth sensor traces" });
+  await expect(smoothing).toHaveValue("1");
+  await smoothing.press("Home");
+  await expect(smoothing).toHaveValue("0");
   await expect
-    .poll(() =>
-      linePaths.evaluateAll((lines) =>
-        lines.map((line) => line.getAttribute("d")).join("|"),
-      ),
-    )
-    .not.toBe(beforeSmooth);
+    .poll(async () => (await plotImage()) !== beforeSmooth)
+    .toBe(true);
+  await smoothing.press("ArrowRight");
+  await expect
+    .poll(async () => (await plotImage()) === beforeSmooth)
+    .toBe(true);
+
+  await smoothing.press("End");
+  await expect
+    .poll(async () => (await plotImage()) !== beforeSmooth)
+    .toBe(true);
+  await smoothing.fill("1");
 
   const selectAll = page.getByRole("checkbox", {
     name: "Select all saved runs",

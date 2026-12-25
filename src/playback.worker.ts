@@ -24,7 +24,7 @@ class WorkerWakeup implements Wakeup {
   constructor() {
     this.channel.port1.onmessage = () => {
       this.queued = false;
-      if (!this.callback) return;
+      if (!this.callback || this.timer !== undefined) return;
       if (performance.now() < this.deadline) this.queue();
       else this.callback();
     };
@@ -35,28 +35,39 @@ class WorkerWakeup implements Wakeup {
     this.channel.port2.postMessage(0);
   }
   schedule(delayMs: number, callback: () => void) {
-    const now = performance.now();
-    this.deadline = now + delayMs;
-    if (this.coarse) {
-      this.callback = callback;
+    this.deadline = performance.now() + delayMs;
+    this.callback = callback;
+    this.sleep(delayMs);
+  }
+  private sleep(remaining: number) {
+    // Round the timer down and use a yielding self-message
+    // for the fractional remainder without moving the original deadline.
+    const wait = Math.floor(remaining);
+    if (this.coarse || wait <= 0) {
       this.queue();
       return;
     }
     this.timer = setTimeout(() => {
+      this.timer = undefined;
       const at = performance.now();
-      if (at - this.deadline >= 5) {
+      if (at < this.deadline) {
+        this.sleep(this.deadline - at);
+        return;
+      }
+      if (at - this.deadline >= 3) {
         if (at - this.lastLate < 120) {
           this.coarse = true;
           this.probe();
         }
         this.lastLate = at;
       }
-      callback();
-    }, Math.ceil(delayMs));
+      this.callback?.();
+    }, wait);
   }
   cancel() {
     this.callback = undefined;
     clearTimeout(this.timer);
+    this.timer = undefined;
   }
 }
 const clock = new PlaybackClock(

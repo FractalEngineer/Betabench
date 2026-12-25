@@ -81,7 +81,11 @@ export class PlaybackClock {
       this.available = request.depth;
       this.origin = performance.now();
     } else if (request.type === "ready") this.waiting = false;
-    else this.available++;
+    else {
+      // A reply only changes the next deadline if we were out of credits.
+      // Keep the existing wakeup instead of restarting it on every USB reply.
+      if (this.available++ > 0) return;
+    }
     this.tick();
   }
   stop() {

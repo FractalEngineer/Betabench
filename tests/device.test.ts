@@ -46,12 +46,12 @@ describe("serial scheduling and faults", () => {
     await link.open();
     const read = () =>
       link.batch([{ command: MSP.BATTERY }, { command: MSP.HX_SAMPLE }]);
-    const pending = [read(), read(), read()];
+    const pending = [read(), read(), read(), read()];
     await link.emergency(MSP.SET_MOTOR);
     const verify = link.request(MSP.MOTOR);
-    expect(mock.writes).toHaveLength(4);
+    expect(mock.writes).toHaveLength(5);
     expect(mock.writes.at(-1)![4]).toBe(MSP.SET_MOTOR);
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       mock.receive(MSP.BATTERY, new Uint8Array([i]));
       mock.receive(MSP.HX_SAMPLE, new Uint8Array([i + 10]));
     }
@@ -63,6 +63,7 @@ describe("serial scheduling and faults", () => {
       [0, 10],
       [1, 11],
       [2, 12],
+      [3, 13],
     ]);
     mock.receive(MSP.MOTOR);
     await verify;
@@ -308,7 +309,7 @@ describe("stock capability discovery", () => {
       offset: 100,
     });
   });
-  it("polls per-motor ESC telemetry at 10 Hz while logging at 20 Hz", async () => {
+  it("honors scheduled ESC polls and holds the last reply between requests", async () => {
     let clock = 0;
     vi.spyOn(performance, "now").mockImplementation(() => clock);
     const motorConfig = new Uint8Array(10);
@@ -362,9 +363,9 @@ describe("stock capability discovery", () => {
       }),
     );
     const samples = [];
-    for (const time of [0, 50, 100, 150, 200]) {
+    for (const time of [2, 21, 40, 64, 83]) {
       clock = time;
-      samples.push(await d.sample());
+      samples.push(await d.sample(samples.length % 2 === 0));
     }
     expect(samples.map((sample) => sample.rpm![0])).toEqual([
       1000, 1000, 2000, 2000, 3000,
@@ -373,7 +374,7 @@ describe("stock capability discovery", () => {
     expect(samples.at(-1)!.escTelemetryInvalidPct).toEqual([0, 0, 0, 0]);
     expect(samples.at(-1)!.escTelemetryRejected).toEqual([0, 0, 0, 0]);
     expect(samples.map((s) => s.sourceTimeMs?.motorTelemetry)).toEqual([
-      0, 0, 100, 100, 200,
+      2, 2, 40, 40, 83,
     ]);
     expect(samples.map((s) => s.reportedRpm?.[0])).toEqual([
       1000,
@@ -463,7 +464,7 @@ describe("stock capability discovery", () => {
     expect(measured.sourceTimeMs).toEqual({
       battery: 10,
       motorTelemetry: 15,
-      hx: 25,
+      hx: 10,
     });
   });
   it("keeps the last good ESC readings when an optional payload is malformed", async () => {

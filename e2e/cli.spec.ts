@@ -7,7 +7,7 @@ test("the live plot runs, resets on a run and holds until resumed", async ({
   await page.getByRole("button", { name: "Try simulator" }).click();
   await expect(page.locator(".chart-state")).toHaveText("LIVE");
   await expect(page.locator(".chart")).toBeVisible();
-  await expect(page.locator(".chart path.recharts-curve")).not.toHaveCount(0);
+  await expect(page.locator(".chart canvas.live-canvas")).not.toHaveCount(0);
   const telemetryRate = page.locator(".telemetry-rate");
   await expect(telemetryRate).toHaveText(
     /^[1-9]\d*\.\d Hz telemetry · longest gap [1-9]\d* ms$/,
@@ -36,7 +36,7 @@ test("the live plot runs, resets on a run and holds until resumed", async ({
     { timeout: 15000 },
   );
   await expect(page.locator(".chart-state")).toHaveText("HOLD");
-  await expect(page.locator(".chart .recharts-wrapper")).toBeVisible();
+  await expect(page.locator(".chart canvas.live-canvas")).toBeVisible();
   await page.getByRole("button", { name: "Run the plot" }).click();
   await expect(page.locator(".chart-state")).toHaveText("LIVE");
 });
@@ -85,9 +85,10 @@ test("the live recording canvas supports pinning, snapping, zoom and smoothing",
   await expect(reset).toHaveCount(0);
 
   const smooth = page.getByLabel("Smooth sensor traces", { exact: true });
-  await expect(smooth).not.toBeChecked();
-  await smooth.check();
-  await expect(smooth).toBeChecked();
+  await expect(smooth).toHaveValue("1");
+  await smooth.fill("4");
+  await expect(smooth).toHaveValue("4");
+  await expect(smooth).toHaveAttribute("aria-valuetext", "4 samples each side");
   await page
     .getByRole("button", { name: "STOP ALL MOTORS", exact: true })
     .first()

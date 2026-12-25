@@ -176,10 +176,10 @@ custom resource dump rather than trusting target defaults.
 
 Betaflight's default serial task runs at 100 Hz. Motor commands alone target
 100 Hz. Add one battery request and an optional HX711 request per sample,
-up to 10 ESC telemetry requests per second and one arming check per second.
-With all sources enabled that gives up to 161 requests/s at 25 Hz logging
-and 211 at 50 Hz, before extra profile points. Experimental 100 Hz logging
-can need 311 requests/s. In **FC Features → Set features**, check
+up to 50 ESC telemetry requests per second and one arming check per second.
+With all sources enabled that gives up to 176 requests/s at 25 Hz logging
+and 251 at 50 Hz, before extra profile points. Experimental 100 Hz logging
+can need 351 requests/s. In **FC Features → Set features**, check
 **Serial task (Hz)**, enter 500 and select **Apply settings**. The equivalent
 CLI commands with an immediate reboot are
 
@@ -197,12 +197,12 @@ The app defaults to 25 Hz and remembers a valid selection from 5–50 Hz in
 shows the rate in orange. The adjacent link focuses **Serial task (Hz)**.
 Applying and saving the change requires an explicit action.
 
-Turn on **Dev mode** beside the Calibration heading to extend the **Log rate**
+Turn on **Dev mode** in Run setup or beside the Calibration heading to extend the **Log rate**
 slider on Test bench to 100 Hz in 5 Hz steps. Enabling this mode keeps the
 current rate until you change it. Disabling it or reloading the page restores
 your saved normal rate. Motor commands remain at 100 Hz throughout.
 At 100 Hz the logger requests a row every 10 ms. Current refreshes at 50 Hz,
-ESC telemetry is polled at up to 10 Hz and the HX711 has its own conversion
+ESC telemetry is polled at up to 50 Hz and the HX711 has its own conversion
 clock. Repeated values are expected. Compare HX sequence numbers to count
 distinct readings. A higher row rate cannot restore missing conversions.
 
@@ -279,7 +279,7 @@ and calibration live in browser storage; export anything that matters.
 Choose the profile, select the active motor outputs, give the run useful
 equipment and firmware notes, choose a log rate, and enable the outputs for
 this run. The default log rate is 25 Hz. The rate slider covers 5–50 Hz and
-displays the rate with its sample interval, for example `50Hz / 0.02s`, plus
+displays the rate with its sample interval, for example `50Hz / 20 ms`, plus
 the expected sample count for the current profile.
 
 The sequence for **Run profile** is:
@@ -338,7 +338,7 @@ pipelined reads and half a period with single reads. Larger overruns skip
 regular slots. Required profile boundaries remain mandatory.
 
 Within a sample, battery and HX711 requests are made every sample. ESC motor
-telemetry is requested at up to 10 Hz and its last valid reading is held
+telemetry is requested at up to 50 Hz and its last valid reading is held
 between polls. Arming status is checked about once per second. The MSP
 requests belonging to one sample are batched into one USB write and their
 replies are matched by command, so one sample does not pay a separate USB
@@ -346,8 +346,8 @@ round trip for every sensor. The app tracks motor replies independently of senso
 At most two motor commands can await acknowledgement. Stop bypasses
 this limit and checks FC output readback.
 
-At 40–50 Hz up to two telemetry batches may await replies. At 55–100 Hz
-the limit is three. The FC processes them in order. A later batch detected
+At 40–50 Hz up to two telemetry batches may await replies. At 55–85 Hz
+the limit is three and at 90–100 Hz it is four. The FC processes them in order. A later batch detected
 before the previous batch completes interrupts capture. Stop goes out at
 the deadline. On normal completion, previously requested replies can be
 recorded during stop confirmation. An acquisition timestamp just past the
@@ -356,23 +356,35 @@ end can therefore represent the final USB delivery.
 `sampleRequestedMs` measures when the page submitted the sensor request.
 `acquiredTimeMs` measures when it finished. Several replies can arrive
 together. The recorder timestamps replies on the same browser clock as
-motor commands and subtracts the reported HX711 age for load-cell readings.
-USB delivery and age quantization still limit accuracy. History and CSV
+motor commands. As each HX711 sample arrives, the recorder uses its FC
+microsecond timestamp to preserve conversion spacing. The request and
+reply times minus the reported age constrain the clock offset. The estimate
+allows for drift, counter rollover and repeated conversions. USB transport
+and age rounding still limit absolute accuracy. History and CSV
 use the recorded timestamps directly. A new motor telemetry packet stores
 the FC RPM values in `reportedRpm` (`reported_rpm` in CSV). This field stays
 empty between updates. The regular RPM trace holds the accepted value.
 The default 28 s profile displays all points at both 50 and 100 Hz.
-The chart holds each reading until the next update. When a centered
-average would cross the start of a throttle change after a hold or a
-reversal, the chart shows the original reading. This keeps later readings
-from appearing ahead of the command. Turn off **Smooth** to inspect raw
-sensor readings throughout a sweep.
+The **Smooth** slider affects the chart and its readouts only. At 0 it
+draws straight segments. The default ±1 draws a smooth curve through
+each reading. At ±2 through ±10 a centered Gaussian average rounds
+peaks, using up to the selected number of readings on each side.
+Each pair is balanced by elapsed time to preserve linear ramps.
+The window shrinks at gaps, command edges and trace ends. Timestamps
+and axis ranges stay fixed. Use 0 or ±1 to inspect raw peaks and onset.
+The chart holds the previous reading across a throttle step until the next
+observation and leaves gaps blank. The crosshair follows the drawn curve.
+Pin it and move the pointer to inspect the displayed values at sample times. The small
+bubble shows the sample time and signed Δt relative to the pin. Percent
+change uses the same run, motor and metric at the pinned time as its
+reference. Missing or zero reference values show a dash.
+The recording and exports contain no interpolated points.
 
 Each source retains its own timestamp:
 
 - Battery voltage, current, and power use `batteryTimeMs`.
-- Thrust and efficiency use `hxTimeMs`, derived from the HX711 acquisition
-  age.
+- Thrust and efficiency use `hxTimeMs`, mapped from the FC readout timestamp
+  during acquisition.
 - RPM and ESC temperature use `motorTelemetryTimeMs`.
 - Throttle uses the recorded browser dispatch time (`commandIssuedMs`),
   falling back to the scheduled sample time (`t`) in older logs.
@@ -407,7 +419,7 @@ export.
 
 Timestamping and holding cannot change sensor physics. An HX711 at 10 SPS
 physically produces a conversion about every 90 ms. ESC telemetry is polled at
-up to 10 Hz, so a 50 Hz trace can show that held value as steps. Thrust can
+up to 50 Hz, so a 100 Hz trace can show that held value as steps. Thrust can
 still lag RPM after timestamps are aligned because the motor has inertia, the
 cell and stand deflect, and the mechanical load path settles after electrical
 current rises.
@@ -419,7 +431,7 @@ RPM, and ESC temperature together. Missing measurements stay empty; the
 application does not invent a value. Both the live and history graphs share
 the same hover crosshair, colored measurement keys, click-to-pin readout,
 nearest-sample free-pointer bubble, horizontal wheel zoom, **Reset view**, and
-250 ms sensor-trace **Smooth** control. The history page reserves its run
+0–10 **Smooth** slider. The history page reserves its run
 comparison area above the saved-run list so selecting runs does not move the
 list down into the page. RPM is shown in kRPM on the bench and charts while
 stored and exported values remain in RPM.
@@ -433,9 +445,9 @@ stored and exported values remain in RPM.
 - **Efficiency spikes at the start of a ramp** are primarily a low-power
   division problem. The chart pairs thrust with the latest power reading
   at or before the load-cell timestamp and fades efficiency from 0.5 W
-  to 2 W. Only the optional sensor smoothing affects the inputs.
+  to 2 W. The curve setting leaves both inputs unchanged.
 - **A stair-stepped trace** can be the command/logging grid, the HX711's
-  10/80 SPS conversion rate, or held 10 Hz ESC telemetry. It is not always an
+  10/80 SPS conversion rate, or held 50 Hz ESC telemetry. It is not always an
   electrical problem. Compare the curve with the achieved rate and source
   timing before changing wiring.
 - **A clean sweep at 50 Hz** needs both a dense enough throttle curve and
@@ -562,8 +574,8 @@ Before changing several things at once:
 | Connection rejects motor outputs | Reversible/3D or inverted DShot configuration; unsupported protocol | Review the FC's motor protocol and configuration. | Use conventional, non-inverted DShot150, DShot300, or DShot600 for the bench. |
 | A selected motor does not respond | Remapped resource, wrong output selected, ESC not powered/initialized, broken signal or ground, motor mechanical bind | With propellers removed, check the FC resource map, ESC power/signal, and motor freely turning by hand. Use a manual test only under controlled conditions. | Restore the correct motor resources, repair the ESC signal/ground, clear the mechanical bind, and re-test at low throttle with a cutoff. |
 | RPM or ESC temperature is missing | ESC/telemetry mode not supported; DShot telemetry link not connected; ESC not sending EDT; wrong motor selection | Check Betaflight motor-telemetry capability, ESC documentation/settings, and whether any motor reports values. | Enable supported bidirectional/extended DShot telemetry, repair the telemetry connection, and select the motors that are actually installed. |
-| RPM or temperature is plausible at idle then freezes or spikes | Invalid packets, long bench wiring, DShot noise, poor ground, low telemetry refresh, or an ESC sensor fault | Check `esc_telemetry_invalid_pct`, `esc_telemetry_rejected`, and whether the value holds between 10 Hz polls. Compare a lower DShot rate. | Shorten/route signal wiring, ensure common ground, lower DShot speed if needed, and repair the ESC telemetry connection. A held isolated spike is flagged rather than plotted as a fresh value. |
-| RPM/temperature looks stepped at 50 Hz | ESC telemetry is polled at up to 10 Hz and the last value is held; this is expected sampling | Compare the staircase with 10 Hz. Check whether a fresh reply is arriving at all. | Use battery/current/HX711 for fast transient work. Do not treat a held 10 Hz value as a 50 Hz physical measurement. |
+| RPM or temperature is plausible at idle then freezes or spikes | Invalid packets, long bench wiring, DShot noise, poor ground, low telemetry refresh, or an ESC sensor fault | Check `esc_telemetry_invalid_pct`, `esc_telemetry_rejected`, and whether the value holds between ESC polls. Compare a lower DShot rate. | Shorten/route signal wiring, ensure common ground, lower DShot speed if needed, and repair the ESC telemetry connection. A held isolated spike is flagged rather than plotted as a fresh value. |
+| RPM/temperature looks stepped at 100 Hz | ESC telemetry is polled at up to 50 Hz and the last value is held; this is expected sampling | Check reported_rpm for fresh replies every 20 ms. | Use battery/current/HX711 for fast transient work. Held values do not represent fresh readings. |
 | RPM or temperature steps do not follow throttle | ESC telemetry is stale/degraded, motor is not actually accelerating, or invalid packets are being rejected | Inspect throttle/current and external motor behavior. Check invalid percentages and telemetry header status. | Fix the telemetry link or ESC configuration. If the motor itself is not accelerating, stop and diagnose the mechanical/electrical drive before collecting data. |
 | ESC gets hot during a bench run | Stall/side load, bearing bind, wrong motor timing, excessive current, no airflow, or a too-long high-power hold | Stop at the first unexpected temperature rise. Check that the motor spins freely and current is sane for the commanded load. | Correct the mechanical problem, use a shorter/less aggressive profile, add appropriate cooling, and do not run an overheating ESC unattended. Temperature is reported at low telemetry rate, not instantly. |
 

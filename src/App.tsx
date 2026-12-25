@@ -1,6 +1,7 @@
 import {
   chartEfficiency,
   chartPattern,
+  MAX_CURVE_RADIUS,
   MeasurementsChart,
   MetricSelector,
   type Metric,
@@ -88,9 +89,8 @@ const fmt = (v: number | undefined, d = 2) =>
 const LIVE_WINDOW_MS = 30000;
 const LIVE_LIMIT = 4000;
 const DIRECTION_STOP_MS = 250;
-// Recharts is the heaviest main-thread work. Active recordings use a lightweight
-// canvas plot so 50 Hz USB polling is not blocked by chart repaints.
-const RUN_RENDER_INTERVAL_MS = 200;
+// Keep UI work off most command slots while recording.
+const RUN_RENDER_INTERVAL_MS = 45;
 // The editor can contain hundreds of point controls. Its props remain
 // unchanged during playback, so leave it out of telemetry repaints.
 const ProfileEditor = memo(Editor);
@@ -144,9 +144,12 @@ export default function App() {
   ]);
   const [smooth, setSmooth] = useState(() => {
     try {
-      return localStorage.getItem("betabench-smooth") === "true";
+      const value = Number(localStorage.getItem("betabench-curve-radius") ?? 1);
+      return Number.isInteger(value) && value >= 0 && value <= MAX_CURVE_RADIUS
+        ? value
+        : 0;
     } catch {
-      return false;
+      return 0;
     }
   });
   const [liveZoom, setLiveZoom] = useState<TimeRange>();
@@ -200,10 +203,10 @@ export default function App() {
   async function refresh() {
     setRuns(await store.runs());
   }
-  function toggleSmooth(next: boolean) {
+  function changeSmoothing(next: number) {
     setSmooth(next);
     try {
-      localStorage.setItem("betabench-smooth", String(next));
+      localStorage.setItem("betabench-curve-radius", String(next));
     } catch {
       /* The chart filter still works when storage is unavailable. */
     }
@@ -873,7 +876,10 @@ export default function App() {
   const identity = device?.identity;
   const activeMotorSelection =
     held !== undefined && activeRun ? activeRun.selected : selected;
-  const activeMotors = [...activeMotorSelection].sort((a, b) => a - b);
+  const activeMotors = useMemo(
+    () => [...activeMotorSelection].sort((a, b) => a - b),
+    [activeMotorSelection],
+  );
   const selectedMotorTelemetry =
     activeMotors.length > 0 && identity?.motorTelemetrySupported !== false;
   const escLinkDegraded =
@@ -893,6 +899,21 @@ export default function App() {
         ? "Simulator"
         : "Run"
       : "Live";
+  const chartNotes =
+    (held !== undefined || running ? activeRun?.notes : notes)?.trim() ||
+    undefined;
+  const liveSeries = useMemo(
+    () => [
+      {
+        id: "live",
+        name: chartName,
+        notes: chartNotes,
+        samples: chartSamples,
+        motors: activeMotors,
+      },
+    ],
+    [chartName, chartNotes, chartSamples, activeMotors],
+  );
   const selectedRuns = useMemo(
     () =>
       overlays.flatMap((id) => {
@@ -1032,6 +1053,19 @@ export default function App() {
     </div>
   );
 
+  const devButton = (
+    <button
+      type="button"
+      aria-label="Dev mode"
+      aria-pressed={devMode}
+      className={devMode ? "primary" : ""}
+      title="Unlock experimental logging up to 100 Hz for this session"
+      disabled={running}
+      onClick={() => setDevRateHz(devMode ? undefined : logRateHz)}
+    >
+      <FlaskConical size={15} /> Dev mode {devMode ? "on" : "off"}
+    </button>
+  );
   return (
     <div className="app-shell" data-theme={theme}>
       <aside className={`sidebar${sidebarCollapsed ? " collapsed" : ""}`}>
@@ -1136,19 +1170,7 @@ export default function App() {
                     ? "Calibration"
                     : "Betaflight CLI"}
             </h1>
-            {tab === "calibration" && (
-              <button
-                type="button"
-                aria-label="Dev mode"
-                aria-pressed={devMode}
-                className={devMode ? "primary" : ""}
-                title="Unlock experimental logging up to 100 Hz for this session"
-                disabled={running}
-                onClick={() => setDevRateHz(devMode ? undefined : logRateHz)}
-              >
-                <FlaskConical size={15} /> Dev mode {devMode ? "on" : "off"}
-              </button>
-            )}
+            {tab === "calibration" && devButton}
             {tab === "history" && (
               <label
                 className="topbar-select"
@@ -1325,6 +1347,7 @@ export default function App() {
                 <section className="panel setup-panel">
                   <div className="section-heading">
                     <h2>Run setup</h2>
+                    {devButton}
                   </div>
                   <label className="field-label">Motor outputs</label>
                   <div className="motor-buttons">
@@ -1355,7 +1378,8 @@ export default function App() {
                       <span className="log-rate-reading">
                         Log rate:{" "}
                         <output>
-                          {targetHz}Hz / {Number((1 / targetHz).toFixed(4))}s
+                          {targetHz}Hz / {Number((1000 / targetHz).toFixed(2))}{" "}
+                          ms
                         </output>
                       </span>
                       <small data-testid="log-sample-count">
@@ -1591,7 +1615,7 @@ export default function App() {
                     unit={loadUnit}
                     showMotorTelemetry={selectedMotorTelemetry}
                     smooth={smooth}
-                    onSmoothChange={toggleSmooth}
+                    onSmoothChange={changeSmoothing}
                     zoomed={!!liveZoom}
                     onResetZoom={() => setLiveZoom(undefined)}
                   />
@@ -1623,19 +1647,8 @@ export default function App() {
                   </div>
                 </div>
                 <MeasurementsChart
-                  series={[
-                    {
-                      id: "live",
-                      name: chartName,
-                      notes:
-                        (held !== undefined || running
-                          ? activeRun?.notes
-                          : notes
-                        )?.trim() || undefined,
-                      samples: chartSamples,
-                      motors: activeMotors,
-                    },
-                  ]}
+                  key={theme}
+                  series={liveSeries}
                   selected={selectedMetrics}
                   unit={loadUnit}
                   live={running && held === undefined}
@@ -1743,13 +1756,14 @@ export default function App() {
                       unit={loadUnit}
                       showMotorTelemetry={overlayMotorTelemetry}
                       smooth={smooth}
-                      onSmoothChange={toggleSmooth}
+                      onSmoothChange={changeSmoothing}
                       zoomed={!!historyZoom}
                       onResetZoom={() => setHistoryZoom(undefined)}
                     />
                     <div className="history-comparison-chart">
                       {overlaySeries.length > 0 ? (
                         <MeasurementsChart
+                          key={theme}
                           series={overlaySeries}
                           selected={selectedMetrics}
                           unit={loadUnit}

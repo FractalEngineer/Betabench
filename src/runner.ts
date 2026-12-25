@@ -7,6 +7,8 @@ import {
   DEV_MAX_LOG_HZ,
   MIN_LOG_HZ,
   MAX_LOG_HZ,
+  MAX_TELEMETRY_BATCHES,
+  RECORDING_ESC_HZ,
   LOG_STEP_HZ,
 } from "./timing";
 import {
@@ -17,6 +19,12 @@ import {
   type Command,
   type Tick,
 } from "./playback";
+function telemetryDepth(rate: number) {
+  if (rate >= 90) return MAX_TELEMETRY_BATCHES;
+  if (rate > MAX_LOG_HZ) return 3;
+  return rate >= 40 ? 2 : 1;
+}
+
 function startPlayback(
   profile: Profile,
   rate: number,
@@ -71,6 +79,7 @@ export class RunController {
   private started?: number;
   private lastTelemetry = 0;
   private commandTime = 0;
+  private lastMotorSlot = -1;
 
   private saveChain = Promise.resolve();
   private stopping?: Promise<void>;
@@ -130,11 +139,7 @@ export class RunController {
         commandCount: 0,
         maxCommandDelayMs: 0,
         sampleDepth: device.pipelinedSamples
-          ? this.sampleRateHz > MAX_LOG_HZ
-            ? 3
-            : this.sampleRateHz >= 40
-              ? 2
-              : 1
+          ? telemetryDepth(this.sampleRateHz)
           : 1,
       },
       meterSettings: structuredClone(device.meterSettings),
@@ -364,7 +369,14 @@ export class RunController {
       if (!this.device.pipelinedSamples) await delivery;
       if (!this.checkDeadline()) return;
       const sampleRequestedMs = performance.now() - this.started!;
-      const rawMeasurement = await this.device.sample();
+      // One ESC poll per 20 ms profile slot, independent of USB jitter.
+      // A slow logger polls every row. Missed slots never queue catch-up reads.
+      const motorSlot = Math.floor(
+        ((sampleTime + SCHEDULE_EPSILON_MS) * RECORDING_ESC_HZ) / 1000,
+      );
+      const motorPoll = motorSlot > this.lastMotorSlot;
+      this.lastMotorSlot = motorSlot;
+      const rawMeasurement = await this.device.sample(motorPoll);
       const now = performance.now();
       const delivered = await delivery;
       if (this.halted && !this.draining) return;

@@ -692,12 +692,25 @@ main {
 .metric-selector input {
   accent-color: currentColor;
 }
-.metric-selector .chart-smooth-toggle {
+.metric-selector .chart-smoothing {
   margin-left: auto;
   padding-left: 14px;
   border-left: 1px solid var(--border);
   color: var(--text);
   white-space: nowrap;
+}
+.chart-smoothing input[type="range"] {
+  width: 105px;
+  margin: 0 3px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.chart-smoothing span {
+  min-width: 11ch;
+  font-variant-numeric: tabular-nums;
 }
 .metric-selector .chart-reset-view {
   flex-shrink: 0;
@@ -732,6 +745,13 @@ main {
 }
 .canvas-chart-tooltip .chart-tooltip {
   max-width: min(520px, calc(100vw - 48px));
+}
+.chart-crosshair {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
 .live-canvas {
   display: block;
@@ -1263,9 +1283,6 @@ pre {
   z-index: 10;
   box-shadow: 0 3px 15px #0005;
 }
-.recharts-tooltip-wrapper {
-  z-index: 5;
-}
 .chart-tooltip {
   width: max-content;
   min-width: 220px;
@@ -1390,7 +1407,7 @@ pre {
   padding: 6px 8px;
   border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
   border-radius: 3px;
-  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  background: var(--surface);
   box-shadow: 0 3px 10px #0003;
   color: var(--text);
   font-size: 11px;
@@ -1419,6 +1436,10 @@ pre {
   color: var(--muted);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
+}
+.chart-pointer-delta {
+  color: var(--text);
+  margin-top: 2px;
 }
 @media (min-width: 1500px) {
   .sidebar {
@@ -1623,7 +1644,7 @@ pre {
   .metric-selector {
     gap: 10px;
   }
-  .metric-selector .chart-smooth-toggle {
+  .metric-selector .chart-smoothing {
     margin-left: 0;
     padding-left: 0;
     border-left: 0;
@@ -1633,14 +1654,6 @@ pre {
   }
   .history-comparison {
     --history-chart-height: 260px;
-  }
-  .recharts-tooltip-wrapper {
-    position: absolute !important;
-    left: 0 !important;
-    right: 0 !important;
-    top: 0 !important;
-    width: auto !important;
-    transform: none !important;
   }
   .chart-tooltip {
     width: 100%;

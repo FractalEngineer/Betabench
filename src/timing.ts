@@ -5,6 +5,9 @@ export const DEFAULT_LOG_HZ = 25;
 export const MIN_LOG_HZ = 5;
 export const MAX_LOG_HZ = 50;
 export const DEV_MAX_LOG_HZ = 100;
+// Four slots cover USB reply bursts up to ~35 ms at 100 Hz.
+export const MAX_TELEMETRY_BATCHES = 4;
+export const RECORDING_ESC_HZ = 50;
 export const LOG_STEP_HZ = 5;
 
 // Use the displayed precision. A 24.998 Hz capture reads as 25.0 Hz.

@@ -1,3 +1,5 @@
+import { MAX_TELEMETRY_BATCHES } from "./timing";
+import { HxClock } from "./hxClock";
 import { loadCalibration, persistCalibration } from "./storage";
 import { tareCalibration, weightCalibration } from "./calibration";
 import { DSHOT, MSP, HX, Parser, frame, packed, view } from "./protocol";
@@ -46,7 +48,7 @@ type BatchJob = {
 };
 type Job = (SingleJob | BatchJob) & { timer?: ReturnType<typeof setTimeout> };
 const SUPERSEDED = new Uint8Array();
-// A run logs up to 100 Hz. RPM and ESC temperature are polled at 10 Hz and the
+// The run scheduler selects motor polls. Outside playback limit to 10 Hz and the
 // arming guard once a second. All requests for one sample share a single USB
 // write, so an extra leg costs bytes rather than another round trip.
 const MOTOR_TELEMETRY_INTERVAL_MS = 100;
@@ -223,7 +225,7 @@ export class SerialLink {
     if (this.closed || this.faulted || !this.queue.length) return;
     if (
       this.inFlight.length &&
-      (this.inFlight.length >= 3 ||
+      (this.inFlight.length >= MAX_TELEMETRY_BATCHES ||
         this.inFlight[0].kind !== "batch" ||
         this.queue[0].kind !== "batch")
     )
@@ -372,6 +374,7 @@ export class FlightController implements BenchDevice {
   calibration: Calibration = { offset: 0, countsPerGram: 0, saved: false };
   meterSettings: MeterSettings = {};
   private tared = false;
+  private readonly hxClock = new HxClock();
   private lastArmingCheckAt?: number;
   private lastMotorTelemetryRequestAt?: number;
   private lastMotorTelemetryAt?: number;
@@ -611,7 +614,7 @@ export class FlightController implements BenchDevice {
       if (outputs.getUint16(i * 2, true) > 1000)
         throw Error("Stop all motors first");
   }
-  async sample(): Promise<SampleMeasurement> {
+  async sample(motorPoll?: boolean): Promise<SampleMeasurement> {
     const requestedAt = performance.now();
     const checkArming =
       this.lastArmingCheckAt === undefined ||
@@ -619,9 +622,10 @@ export class FlightController implements BenchDevice {
     if (checkArming) this.lastArmingCheckAt = requestedAt;
     const pollMotorTelemetry =
       this.motorTelemetrySupported &&
-      (this.lastMotorTelemetryRequestAt === undefined ||
-        requestedAt - this.lastMotorTelemetryRequestAt >=
-          MOTOR_TELEMETRY_INTERVAL_MS);
+      (motorPoll ??
+        (this.lastMotorTelemetryRequestAt === undefined ||
+          requestedAt - this.lastMotorTelemetryRequestAt >=
+            MOTOR_TELEMETRY_INTERVAL_MS));
     if (pollMotorTelemetry) this.lastMotorTelemetryRequestAt = requestedAt;
     const frames: LinkFrame[] = [{ command: MSP.BATTERY }];
     if (checkArming) frames.push({ command: MSP.STATUS });
@@ -649,15 +653,20 @@ export class FlightController implements BenchDevice {
         this.identity.currentSource,
       );
     let hx: ReturnType<typeof decodeHxSample> | Record<string, never> = {};
-    let hxResponseAt: number | undefined;
+    let hxTime: number | undefined;
     const hxReply = byCommand.get(MSP.HX_SAMPLE);
     if (hxReply) {
       if (hxReply.error)
         throw new Unsupported(`FC rejected MSP ${MSP.HX_SAMPLE}`);
-      hxResponseAt = hxReply.receivedAt;
       hx = decodeHxSample(hxReply.payload, this.calibration);
+      hxTime = this.hxClock.read(
+        hx.fcTime,
+        hx.hxSequence,
+        hx.hxAgeMs,
+        requestedAt,
+        hxReply.receivedAt,
+      );
     }
-    const hxAgeMs = "hxAgeMs" in hx ? hx.hxAgeMs : undefined;
     return {
       voltage,
       current,
@@ -675,12 +684,7 @@ export class FlightController implements BenchDevice {
       sourceTimeMs: {
         battery: batteryAt,
         motorTelemetry: this.lastMotorTelemetryAt,
-        hx:
-          hxAgeMs === undefined ||
-          hxAgeMs === 0xffffffff ||
-          hxResponseAt === undefined
-            ? undefined
-            : hxResponseAt - hxAgeMs,
+        hx: hxTime,
       },
     };
   }

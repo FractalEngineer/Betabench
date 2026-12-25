@@ -5,22 +5,8 @@ import {
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
-  type RefObject,
+  memo,
 } from "react";
-import {
-  CartesianGrid,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-  useActiveTooltipLabel,
-  usePlotArea,
-  useXAxisScale,
-  useYAxisScale,
-} from "recharts";
-import type { MouseHandlerDataParam } from "recharts";
 import { RotateCcw } from "lucide-react";
 import type { Sample } from "./types";
 import { loadUnits, type LoadUnit } from "./calibration";
@@ -38,7 +24,7 @@ export type Metric = keyof typeof metrics;
 export const metricOrder = Object.keys(metrics) as Metric[];
 export const isMotorMetric = (key: Metric) =>
   key === "escTemp" || key === "rpm";
-export const CHART_SMOOTH_WINDOW_MS = 250;
+export const MAX_CURVE_RADIUS = 10;
 export type TimeRange = [number, number];
 const MIN_ZOOM_SPAN_SECONDS = 0.2;
 const ZOOM_WHEEL_SENSITIVITY = 0.0015;
@@ -53,7 +39,7 @@ export function MetricSelector({
   onChange,
   unit,
   showMotorTelemetry = false,
-  smooth = false,
+  smooth = 0,
   onSmoothChange,
   zoomed = false,
   onResetZoom,
@@ -62,8 +48,8 @@ export function MetricSelector({
   onChange: (m: Metric[]) => void;
   unit: LoadUnit;
   showMotorTelemetry?: boolean;
-  smooth?: boolean;
-  onSmoothChange?: (value: boolean) => void;
+  smooth?: number;
+  onSmoothChange?: (value: number) => void;
   zoomed?: boolean;
   onResetZoom?: () => void;
 }) {
@@ -93,16 +79,29 @@ export function MetricSelector({
         ))}
       {onSmoothChange && (
         <label
-          className="chart-smooth-toggle"
-          title={`Centered ${CHART_SMOOTH_WINDOW_MS} ms average. Shows original readings near throttle steps and ramp starts.`}
+          className="chart-smoothing"
+          title="0: straight lines. ±1: curves through raw data. ±2–10: centered smoothing on each side. Readouts follow the displayed curve."
         >
+          Smooth
           <input
-            type="checkbox"
+            type="range"
+            min={0}
+            max={MAX_CURVE_RADIUS}
+            step={1}
             aria-label="Smooth sensor traces"
-            checked={smooth}
-            onChange={(e) => onSmoothChange(e.target.checked)}
+            aria-valuetext={
+              smooth
+                ? `${smooth} ${smooth === 1 ? "sample" : "samples"} each side`
+                : "Off"
+            }
+            value={smooth}
+            onChange={(e) => onSmoothChange(e.target.valueAsNumber)}
           />
-          Smooth ({CHART_SMOOTH_WINDOW_MS} ms)
+          <span>
+            {smooth
+              ? `±${smooth} ${smooth === 1 ? "sample" : "samples"}`
+              : "0 · Off"}
+          </span>
         </label>
       )}
       {zoomed && onResetZoom && (
@@ -125,7 +124,7 @@ export type ChartSeries = {
   notes?: string;
   samples: Sample[];
   motors?: number[];
-  _efficiency?: (number | undefined)[];
+  _curves?: PlottedCurve[];
 };
 const seriesLabel = (series: ChartSeries) =>
   series.notes?.trim() || series.name;
@@ -196,67 +195,6 @@ function chartTimeRange(
       }
   return minimum < maximum ? [minimum, maximum] : undefined;
 }
-function HorizontalZoom({
-  containerRef,
-  fullRange,
-  range,
-  onChange,
-  onInteract,
-}: {
-  containerRef: { current: HTMLDivElement | null };
-  fullRange: TimeRange | undefined;
-  range: TimeRange | undefined;
-  onChange?: (range: TimeRange | undefined) => void;
-  onInteract: () => void;
-}) {
-  const plotArea = usePlotArea();
-  const stateRef = useRef({ fullRange, range, onChange, onInteract });
-  stateRef.current = { fullRange, range, onChange, onInteract };
-  const plotX = plotArea?.x;
-  const plotWidth = plotArea?.width;
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container || plotX === undefined || !plotWidth) return;
-    const wheel = (event: WheelEvent) => {
-      const state = stateRef.current;
-      if (!state.fullRange || !state.onChange) return;
-      const delta =
-        Math.abs(event.deltaY) >= Math.abs(event.deltaX)
-          ? event.deltaY
-          : event.deltaX;
-      if (!delta) return;
-      const current = state.range ?? state.fullRange;
-      const currentSpan = current[1] - current[0];
-      const fullSpan = state.fullRange[1] - state.fullRange[0];
-      const rect = container.getBoundingClientRect();
-      const anchor = (event.clientX - rect.left - plotX) / plotWidth;
-      const next = zoomTimeRange(
-        current,
-        state.fullRange,
-        anchor,
-        Math.exp(delta * ZOOM_WHEEL_SENSITIVITY),
-      );
-      if (!next && currentSpan >= fullSpan - 1e-9) return;
-      event.preventDefault();
-      state.onInteract();
-      state.range = next ?? state.fullRange;
-      state.onChange(next);
-    };
-    container.addEventListener("wheel", wheel, { passive: false });
-    return () => container.removeEventListener("wheel", wheel);
-  }, [containerRef, plotX, plotWidth]);
-  return null;
-}
-function lowerBound(values: number[], target: number) {
-  let low = 0;
-  let high = values.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (values[middle] < target) low = middle + 1;
-    else high = middle;
-  }
-  return low;
-}
 function upperBound(values: number[], target: number) {
   let low = 0;
   let high = values.length;
@@ -267,8 +205,7 @@ function upperBound(values: number[], target: number) {
   }
   return low;
 }
-// Keep centered filtering on steady holds and continuous sweeps, but never
-// let a window borrow a response from the other side of a throttle edge.
+// Start a new average when leaving a hold or reversing direction.
 function throttleEdges(samples: Sample[]) {
   const edges: number[] = [];
   let previousDirection = 0;
@@ -281,136 +218,6 @@ function throttleEdges(samples: Sample[]) {
   return edges;
 }
 
-function crossesEdge(edges: number[], start: number, end: number) {
-  return edges[upperBound(edges, start)] <= end;
-}
-
-export function smoothValues(
-  times: number[],
-  values: (number | undefined)[],
-  windowMs: number,
-  edges: number[] = [],
-) {
-  const result = values.slice();
-  if (!(windowMs > 0)) return result;
-  const valid = times
-    .map((time, index) => {
-      const value = values[index];
-      return Number.isFinite(time) &&
-        typeof value === "number" &&
-        Number.isFinite(value)
-        ? { time, value, index }
-        : undefined;
-    })
-    .filter(
-      (point): point is { time: number; value: number; index: number } =>
-        point !== undefined,
-    )
-    .sort((a, b) => a.time - b.time);
-  if (valid.length < 2) return result;
-  const sortedTimes = valid.map((point) => point.time);
-  const sortedValues = valid.map((point) => point.value);
-  const half = windowMs / 2;
-  const first = sortedTimes[0];
-  const last = sortedTimes[sortedTimes.length - 1];
-  for (const target of valid) {
-    const start = Math.max(first, target.time - half);
-    const end = Math.min(last, target.time + half);
-    if (end <= start) {
-      result[target.index] = target.value;
-      continue;
-    }
-    const left = Math.max(0, upperBound(sortedTimes, start) - 1);
-    const right = Math.max(left + 1, lowerBound(sortedTimes, end));
-    // Include both interpolation endpoints even for slow ESC updates.
-    if (crossesEdge(edges, sortedTimes[left], sortedTimes[right])) continue;
-    let area = 0;
-    let covered = 0;
-    for (let i = left; i < right && i + 1 < sortedTimes.length; i++) {
-      const startTime = sortedTimes[i];
-      const endTime = sortedTimes[i + 1];
-      if (endTime <= startTime) continue;
-      const a = Math.max(start, startTime);
-      const b = Math.min(end, endTime);
-      if (b <= a) continue;
-      const startValue = sortedValues[i];
-      const endValue = sortedValues[i + 1];
-      const valueA =
-        startValue +
-        ((endValue - startValue) * (a - startTime)) / (endTime - startTime);
-      const valueB =
-        startValue +
-        ((endValue - startValue) * (b - startTime)) / (endTime - startTime);
-      area += ((valueA + valueB) / 2) * (b - a);
-      covered += b - a;
-    }
-    result[target.index] = covered > 0 ? area / covered : target.value;
-  }
-  return result;
-}
-export function smoothChartSamples(
-  samples: Sample[],
-  windowMs = CHART_SMOOTH_WINDOW_MS,
-) {
-  if (!(windowMs > 0) || samples.length < 2) return samples;
-  const edges = throttleEdges(samples);
-  const batteryTimes = samples.map((sample) => metricTimeMs(sample, "voltage"));
-  const hxTimes = samples.map((sample) => metricTimeMs(sample, "thrustG"));
-  const motorTimes = samples.map((sample) => metricTimeMs(sample, "rpm"));
-  const voltage = smoothValues(
-    batteryTimes,
-    samples.map((sample) => sample.voltage),
-    windowMs,
-    edges,
-  );
-  const current = smoothValues(
-    batteryTimes,
-    samples.map((sample) => sample.current),
-    windowMs,
-    edges,
-  );
-  const power = smoothValues(
-    batteryTimes,
-    samples.map((sample) => sample.power),
-    windowMs,
-    edges,
-  );
-  const thrustG = smoothValues(
-    hxTimes,
-    samples.map((sample) => sample.thrustG),
-    windowMs,
-    edges,
-  );
-  const smoothChannel = (
-    values: (sample: Sample) => (number | undefined)[] | undefined,
-  ) => {
-    const count = samples.reduce(
-      (max, sample) => Math.max(max, values(sample)?.length ?? 0),
-      0,
-    );
-    return Array.from({ length: count }, (_, motor) =>
-      smoothValues(
-        motorTimes,
-        samples.map((sample) => values(sample)?.[motor]),
-        windowMs,
-        edges,
-      ),
-    );
-  };
-  const rpm = smoothChannel((sample) => sample.rpm);
-  const escTemperature = smoothChannel((sample) => sample.escTemperature);
-  return samples.map((sample, index) => ({
-    ...sample,
-    voltage: voltage[index],
-    current: current[index],
-    power: power[index],
-    thrustG: thrustG[index],
-    rpm: sample.rpm?.map((_, motor) => rpm[motor]?.[index]),
-    escTemperature: sample.escTemperature?.map(
-      (_, motor) => escTemperature[motor]?.[index],
-    ),
-  }));
-}
 export function chartEfficiency(
   sample: { thrustG?: number; power?: number } | undefined,
 ) {
@@ -427,11 +234,10 @@ export function chartEfficiency(
   );
   return (Math.max(0, sample.thrustG) / sample.power) * gate;
 }
-export function efficiencySeries(samples: Sample[]) {
-  // Only use power already observed when the load cell was read. Smooth,
-  // if selected, has already been applied to the two sensor streams.
+export function efficiencySeries(samples: Sample[], start = 0) {
+  // Pair raw readings before applying any graphical interpolation.
   const batteryTimes = samples.map((sample) => metricTimeMs(sample, "power"));
-  return samples.map((sample) => {
+  return samples.slice(start).map((sample) => {
     if (sample.power === undefined) return undefined;
     const index = upperBound(batteryTimes, metricTimeMs(sample, "thrustG")) - 1;
     return chartEfficiency({
@@ -472,30 +278,193 @@ export function metricTimeMs(sample: Sample, key: Metric) {
   if (isMotorMetric(key)) return sample.motorTelemetryTimeMs ?? sample.t;
   return sample.commandIssuedMs ?? sample.t;
 }
+// Smooth only chart coordinates. Balance each pair by elapsed time so a
+// linear ramp survives uneven sampling. Shrink symmetrically at boundaries.
+export function smoothTrace(points: PlottedPoint[], radius: number, start = 0) {
+  if (radius <= 1) return;
+  const raw = (index: number) => points[index].rawValue ?? points[index].value;
+  const weights = Array.from({ length: radius + 1 }, (_, k) =>
+    Math.exp(-2 * (k / radius) ** 2),
+  );
+  for (let i = Math.max(1, start); i < points.length - 1; i++) {
+    const center = points[i];
+    center.rawValue ??= center.value;
+    let correction = 0,
+      total = 1;
+    for (let k = 1; k <= radius && k <= i && i + k < points.length; k++) {
+      const first = points[i - k + 1],
+        right = points[i + k];
+      if (first.gap || first.hold || right.gap || right.hold) break;
+      const leftDt = center.seconds - points[i - k].seconds;
+      const rightDt = right.seconds - center.seconds;
+      if (leftDt < 0 || rightDt < 0) break;
+      const span = leftDt + rightDt;
+      const fraction = span ? leftDt / span : 0.5;
+      const pair = raw(i - k) * (1 - fraction) + raw(i + k) * fraction;
+      correction += 2 * weights[k] * (pair - center.rawValue);
+      total += 2 * weights[k];
+    }
+    center.value = center.rawValue + correction / total;
+  }
+}
+
+// Monotone Hermite segments cannot overshoot the displayed endpoints.
+export function curveControls(points: readonly PlottedPoint[], i: number) {
+  const a = points[i - 1],
+    b = points[i];
+  const dt = b.seconds - a.seconds;
+  const slope = (b.value - a.value) / dt;
+  function tangent(index: number) {
+    const left = points[index - 1],
+      center = points[index],
+      right = points[index + 1];
+    if (
+      !left ||
+      !right ||
+      center.hold ||
+      center.gap ||
+      right.hold ||
+      right.gap ||
+      left.seconds >= center.seconds ||
+      right.seconds <= center.seconds
+    )
+      return slope;
+    const before =
+      (center.value - left.value) / (center.seconds - left.seconds);
+    const after =
+      (right.value - center.value) / (right.seconds - center.seconds);
+    return before * after <= 0 ? 0 : (2 * before * after) / (before + after);
+  }
+  return [
+    a.value + (tangent(i - 1) * dt) / 3,
+    b.value - (tangent(i) * dt) / 3,
+  ] as const;
+}
+
+export function curveValue(points: readonly PlottedPoint[], seconds: number) {
+  if (!points.length || seconds < points[0].seconds) return undefined;
+  let low = 0,
+    high = points.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (points[mid].seconds <= seconds) low = mid + 1;
+    else high = mid;
+  }
+  const a = points[low - 1],
+    b = points[low];
+  if (seconds === a.seconds || !b) return a.value;
+  if (b.gap) return undefined;
+  if (b.hold) return a.value;
+  const t = (seconds - a.seconds) / (b.seconds - a.seconds);
+  if (!b.controls) return a.value + (b.value - a.value) * t;
+  const u = 1 - t;
+  return (
+    u * u * u * a.value +
+    3 * u * u * t * b.controls[0] +
+    3 * u * t * t * b.controls[1] +
+    t * t * t * b.value
+  );
+}
+
 function valueAtTime(
   series: ChartSeries,
   timeMs: number,
   key: Metric,
   motor: number | undefined,
-  unit: LoadUnit,
 ) {
-  const samples = series.samples;
-  if (!samples.length) return undefined;
-  const timeAt = (index: number) => metricTimeMs(samples[index], key);
-  const valueAt = (index: number) =>
-    key === "efficiency" && series._efficiency
-      ? series._efficiency[index]
-      : measurementValue(samples[index], key, motor, unit);
-  if (timeMs < timeAt(0)) return undefined;
-  if (timeMs >= timeAt(samples.length - 1)) return valueAt(samples.length - 1);
-  let low = 0;
-  let high = samples.length - 1;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (timeAt(middle) < timeMs) low = middle + 1;
-    else high = middle;
+  const curve = series._curves?.find(
+    (c) => c.metric === key && c.motor === motor,
+  );
+  if (!curve || timeMs > (curve.endMs ?? Infinity)) return undefined;
+  return curveValue(curve.points, timeMs / 1000);
+}
+
+export function plotSeries(
+  item: ChartSeries,
+  seriesIndex: number,
+  active: Metric[],
+  unit: LoadUnit,
+  smooth: number,
+  previous?: ChartSeries,
+) {
+  const edges = throttleEdges(item.samples);
+  const curves: PlottedCurve[] = [];
+  for (const metric of active) {
+    for (const motor of isMotorMetric(metric)
+      ? (item.motors ?? [])
+      : [undefined]) {
+      // Recording only appends samples. Retain the settled prefix and
+      // rebuild the filter radius plus two points for the cubic tangents.
+      const prior = previous?._curves?.find(
+        (c) => c.metric === metric && c.motor === motor,
+      );
+      const points = prior?.points.slice(0, -(smooth + 2)) ?? [];
+      const start = points.length;
+      const last = points.at(-1);
+      let gap = !last,
+        endMs = last ? metricTimeMs(item.samples[last.sampleIndex], metric) : 0;
+      const firstSample = last ? last.sampleIndex + 1 : 0;
+      const efficiency =
+        metric === "efficiency"
+          ? efficiencySeries(item.samples, firstSample)
+          : undefined;
+      for (let i = firstSample; i < item.samples.length; i++) {
+        const sample = item.samples[i];
+        const value =
+          metric === "efficiency"
+            ? efficiency?.[i - firstSample]
+            : measurementValue(sample, metric, motor, unit);
+        if (value === undefined || !Number.isFinite(value)) {
+          gap = true;
+          continue;
+        }
+        const ms = metricTimeMs(sample, metric);
+        const prev = points.at(-1);
+        const seconds = ms / 1000;
+        if (!gap && prev?.seconds === seconds && prev.rawValue === value)
+          continue;
+        const hold =
+          metric === "throttle" || edges[upperBound(edges, endMs)] <= ms;
+        points.push({
+          seconds,
+          value,
+          metric,
+          motor,
+          seriesIndex,
+          rawValue: value,
+          sampleIndex: i,
+          gap,
+          hold,
+        });
+        endMs = ms;
+        gap = false;
+      }
+      if (!points.length) continue;
+      if (smooth && metric !== "throttle") {
+        smoothTrace(points, smooth, start);
+        for (let i = Math.max(1, start); i < points.length; i++) {
+          const point = points[i],
+            prev = points[i - 1];
+          if (
+            !point.gap &&
+            !point.hold &&
+            point.seconds > prev.seconds &&
+            point.value !== prev.value
+          )
+            point.controls = curveControls(points, i);
+        }
+      }
+      curves.push({
+        key: item.id + "-" + metric + "-" + motor,
+        metric,
+        motor,
+        seriesIndex,
+        points,
+        endMs,
+      });
+    }
   }
-  return valueAt(timeMs < timeAt(low) ? low - 1 : low);
+  return { ...item, _curves: curves };
 }
 function formatMeasurement(value: number | undefined, key: Metric) {
   if (value === undefined) return "—";
@@ -532,6 +501,10 @@ type PlotScaleProbeState = {
   yScales: Partial<Record<Metric, PixelScale>>;
 };
 export type PlottedPoint = {
+  rawValue?: number;
+  hold?: boolean;
+  gap?: boolean;
+  controls?: readonly [number, number];
   seconds: number;
   value: number;
   seriesIndex: number;
@@ -540,6 +513,7 @@ export type PlottedPoint = {
   motor?: number;
 };
 export type PlottedCurve = {
+  endMs?: number;
   key: string;
   metric: Metric;
   seriesIndex: number;
@@ -591,51 +565,6 @@ export function nearestPlottedPoint(
   }
   return nearest;
 }
-function MetricScaleProbe({
-  probeRef,
-  metric,
-}: {
-  probeRef: { current: PlotScaleProbeState };
-  metric: Metric;
-}) {
-  const yScale = useYAxisScale(metric);
-  useLayoutEffect(() => {
-    if (yScale) probeRef.current.yScales[metric] = yScale;
-    return () => {
-      delete probeRef.current.yScales[metric];
-    };
-  }, [metric, probeRef, yScale]);
-  return null;
-}
-function PlotScaleProbe({
-  probeRef,
-  active,
-  chartRef,
-}: {
-  probeRef: { current: PlotScaleProbeState };
-  active: Metric[];
-  chartRef: { current: HTMLDivElement | null };
-}) {
-  const plotArea = usePlotArea();
-  const xScale = useXAxisScale();
-  useLayoutEffect(() => {
-    probeRef.current.surface =
-      chartRef.current?.querySelector<SVGSVGElement>("svg.recharts-surface") ??
-      undefined;
-    probeRef.current.plotArea = plotArea
-      ? {
-          x: plotArea.x,
-          y: plotArea.y,
-          width: plotArea.width,
-          height: plotArea.height,
-        }
-      : undefined;
-    probeRef.current.xScale = xScale;
-  }, [chartRef, plotArea, probeRef, xScale]);
-  return active.map((metric) => (
-    <MetricScaleProbe key={metric} metric={metric} probeRef={probeRef} />
-  ));
-}
 type CanvasHover = {
   seconds: number;
   pointerY: number;
@@ -648,7 +577,6 @@ function CanvasChart({
   series,
   active,
   plottedCurves,
-  unit,
   fullTimeRange,
   zoom,
   hover,
@@ -660,7 +588,6 @@ function CanvasChart({
   series: ChartSeries[];
   active: Metric[];
   plottedCurves: readonly PlottedCurve[];
-  unit: LoadUnit;
   fullTimeRange: TimeRange | undefined;
   zoom?: TimeRange;
   hover?: CanvasHover;
@@ -670,10 +597,16 @@ function CanvasChart({
   onPin: () => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const effectiveZoom =
-    zoom && fullTimeRange ? clampTimeRange(zoom, fullTimeRange) : undefined;
-
-  useEffect(() => {
+  const overlayRef = useRef<HTMLCanvasElement>(null);
+  const [size, setSize] = useState(0);
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(() => setSize((n) => n + 1));
+    observer.observe(canvasRef.current!);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const effectiveZoom =
+      zoom && fullTimeRange ? clampTimeRange(zoom, fullTimeRange) : undefined;
     const canvas = canvasRef.current;
     if (!canvas || !fullTimeRange) return;
     const rect = canvas.getBoundingClientRect();
@@ -705,11 +638,13 @@ function CanvasChart({
     const xScale = (seconds: number) =>
       pad.left + ((seconds - domain[0]) / span) * plotWidth;
 
-    const valuesByMetric: Partial<Record<Metric, number[]>> = {};
+    const bounds: Partial<Record<Metric, [number, number]>> = {};
     for (const curve of plottedCurves) {
-      const values = (valuesByMetric[curve.metric] ??= []);
-      for (const point of curve.points)
-        if (Number.isFinite(point.value)) values.push(point.value);
+      const range = (bounds[curve.metric] ??= [Infinity, -Infinity]);
+      for (const point of curve.points) {
+        range[0] = Math.min(range[0], point.rawValue ?? point.value);
+        range[1] = Math.max(range[1], point.rawValue ?? point.value);
+      }
     }
     const yScales: Partial<Record<Metric, PixelScale>> = {};
     for (const key of active) {
@@ -719,10 +654,9 @@ function CanvasChart({
         minimum = 0;
         maximum = 100;
       } else {
-        const values = valuesByMetric[key];
-        if (!values?.length) continue;
-        minimum = Math.min(...values);
-        maximum = Math.max(...values);
+        const range = bounds[key];
+        if (!range) continue;
+        [minimum, maximum] = range;
         const valueSpan = maximum - minimum;
         if (valueSpan <= 0) {
           minimum -= 1;
@@ -781,13 +715,9 @@ function CanvasChart({
       );
     }
 
-    const strokeSeries = (
-      points: Array<{ seconds: number; value: number | undefined }>,
-      metric: Metric,
-      seriesIndex: number,
-    ) => {
+    for (const { metric, seriesIndex, points } of plottedCurves) {
       const yScale = yScales[metric];
-      if (!yScale || points.length < 2) return;
+      if (!yScale || !points.length) continue;
       const pattern = chartPattern(seriesIndex);
       context.save();
       context.beginPath();
@@ -801,58 +731,53 @@ function CanvasChart({
         pattern.dash ? pattern.dash.split(" ").map(Number) : [],
       );
       context.beginPath();
-      let drawing = false;
-      let previousY = 0;
+      let previousX = 0,
+        previousY = 0;
       for (const point of points) {
-        const px = xScale(point.seconds);
-        const py = point.value === undefined ? undefined : yScale(point.value);
-        if (py === undefined || !Number.isFinite(px)) {
-          drawing = false;
-          continue;
+        const x = xScale(point.seconds),
+          y = yScale(point.value)!;
+        if (point.gap) context.moveTo(x, y);
+        else if (point.controls) {
+          const h = (x - previousX) / 3;
+          context.bezierCurveTo(
+            previousX + h,
+            yScale(point.controls[0])!,
+            x - h,
+            yScale(point.controls[1])!,
+            x,
+            y,
+          );
+        } else {
+          if (point.hold) context.lineTo(x, previousY);
+          context.lineTo(x, y);
         }
-        if (drawing) {
-          context.lineTo(px, previousY);
-          context.lineTo(px, py);
-        } else context.moveTo(px, py);
-        previousY = py;
-        drawing = true;
+        previousX = x;
+        previousY = y;
       }
       context.stroke();
       context.restore();
-    };
-
-    for (let seriesIndex = 0; seriesIndex < series.length; seriesIndex++) {
-      const item = series[seriesIndex];
-      for (const key of active.filter((metric) => !isMotorMetric(metric))) {
-        strokeSeries(
-          item.samples.map((sample, sampleIndex) => ({
-            seconds: metricTimeMs(sample, key) / 1000,
-            value:
-              key === "efficiency" && item._efficiency
-                ? item._efficiency[sampleIndex]
-                : measurementValue(sample, key, undefined, unit),
-          })),
-          key,
-          seriesIndex,
-        );
-      }
-      const motorKeys = active.filter(isMotorMetric);
-      for (const motor of item.motors ?? []) {
-        for (const key of motorKeys) {
-          strokeSeries(
-            item.samples.map((sample) => ({
-              seconds: metricTimeMs(sample, key) / 1000,
-              value: measurementValue(sample, key, motor, unit),
-            })),
-            key,
-            seriesIndex,
-          );
-        }
-      }
     }
+  }, [active, zoom, fullTimeRange, plottedCurves, probeRef, size]);
 
-    if (hover) {
-      const hoverX = xScale(hover.seconds);
+  // Hover only redraws the transparent cursor layer.
+  useLayoutEffect(() => {
+    const overlay = overlayRef.current,
+      base = canvasRef.current;
+    if (!overlay || !base) return;
+    if (overlay.width !== base.width) overlay.width = base.width;
+    if (overlay.height !== base.height) overlay.height = base.height;
+    const context = overlay.getContext("2d");
+    if (!context) return;
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    context.clearRect(0, 0, overlay.width, overlay.height);
+    const { xScale, yScales, plotArea } = probeRef.current;
+    if (hover && xScale && plotArea) {
+      const muted = getComputedStyle(base).getPropertyValue("--muted").trim();
+      const pad = CANVAS_PADDING,
+        plotHeight = plotArea.height,
+        plotWidth = plotArea.width;
+      const hoverX = xScale(hover.seconds)!;
       const hoverY = Math.max(
         pad.top,
         Math.min(pad.top + plotHeight, hover.pointerY),
@@ -868,181 +793,43 @@ function CanvasChart({
       context.stroke();
       context.setLineDash([]);
       const timeMs = hover.seconds * 1000;
-      for (const item of series) {
-        for (const key of active) {
-          const yScale = yScales[key];
-          if (!yScale) continue;
-          if (isMotorMetric(key)) {
-            for (const motor of item.motors ?? []) {
-              const value = valueAtTime(item, timeMs, key, motor, unit);
-              if (value === undefined) continue;
-              const y = yScale(value);
-              if (y === undefined) continue;
-              context.beginPath();
-              context.arc(hoverX, y, 3, 0, Math.PI * 2);
-              context.fillStyle = metrics[key].color;
-              context.fill();
-              context.lineWidth = 1.5;
-              context.strokeStyle = "#fff";
-              context.stroke();
-            }
-          } else {
-            const value = valueAtTime(item, timeMs, key, undefined, unit);
-            if (value === undefined) continue;
-            const y = yScale(value);
-            if (y === undefined) continue;
-            context.beginPath();
-            context.arc(hoverX, y, 3, 0, Math.PI * 2);
-            context.fillStyle = metrics[key].color;
-            context.fill();
-            context.lineWidth = 1.5;
-            context.strokeStyle = "#fff";
-            context.stroke();
-          }
-        }
+      for (const curve of plottedCurves) {
+        const value = valueAtTime(
+          series[curve.seriesIndex],
+          timeMs,
+          curve.metric,
+          curve.motor,
+        );
+        const y =
+          value === undefined ? undefined : yScales[curve.metric]?.(value);
+        if (y === undefined) continue;
+        context.beginPath();
+        context.arc(hoverX, y, 3, 0, Math.PI * 2);
+        context.fillStyle = metrics[curve.metric].color;
+        context.fill();
+        context.lineWidth = 1.5;
+        context.strokeStyle = "#fff";
+        context.stroke();
       }
     }
-  }, [
-    active,
-    effectiveZoom,
-    fullTimeRange,
-    hover,
-    plottedCurves,
-    probeRef,
-    series,
-    unit,
-  ]);
+  }, [zoom, fullTimeRange, hover, plottedCurves, probeRef, series, size]);
 
   return (
-    <canvas
-      ref={canvasRef}
-      className="live-canvas"
-      role="img"
-      aria-label="Live recording chart"
-      onPointerMove={onPointerMove}
-      onPointerLeave={onPointerLeave}
-      onClick={(event) => {
-        event.stopPropagation();
-        onPin();
-      }}
-    />
-  );
-}
-type ChartCursorProps = {
-  points?: Array<{ x: number; y: number }>;
-  left?: number;
-  width?: number;
-  pointerYRef?: { current: number | undefined };
-  series?: ChartSeries[];
-  active?: Metric[];
-  unit?: LoadUnit;
-};
-function ActiveSampleDot({
-  x,
-  yAxisId,
-  value,
-  color,
-}: {
-  x: number;
-  yAxisId: Metric;
-  value: number | undefined;
-  color: string;
-}) {
-  const yScale = useYAxisScale(yAxisId);
-  if (value === undefined || !yScale) return null;
-  const y = yScale(value);
-  if (y === undefined) return null;
-  return (
-    <circle
-      cx={x}
-      cy={y}
-      r={3}
-      fill={color}
-      stroke="#fff"
-      strokeWidth={1.5}
-      pointerEvents="none"
-    />
-  );
-}
-function ChartCursor({
-  points,
-  left,
-  width,
-  pointerYRef,
-  series = [],
-  active = [],
-  unit = "g",
-}: ChartCursorProps) {
-  const pointerY = pointerYRef?.current;
-  const activeLabel = useActiveTooltipLabel();
-  const xScale = useXAxisScale();
-  const activeSeconds = Number(activeLabel);
-  const activeX =
-    Number.isFinite(activeSeconds) && xScale
-      ? xScale(activeSeconds)
-      : undefined;
-  if (!points?.length || left === undefined || width === undefined) return null;
-  const start = points[0];
-  const end = points[points.length - 1];
-  const timeMs = activeSeconds * 1000;
-  return (
-    <g className="chart-crosshair" aria-hidden="true">
-      <line
-        x1={start.x}
-        y1={start.y}
-        x2={end.x}
-        y2={end.y}
-        stroke="var(--muted)"
-        strokeWidth={1}
-        strokeDasharray="3 3"
-        pointerEvents="none"
+    <>
+      <canvas
+        ref={canvasRef}
+        className="live-canvas"
+        role="img"
+        aria-label="Measurements chart"
+        onPointerMove={onPointerMove}
+        onPointerLeave={onPointerLeave}
+        onClick={(event) => {
+          event.stopPropagation();
+          onPin();
+        }}
       />
-      {pointerY !== undefined && (
-        <line
-          x1={left}
-          y1={pointerY}
-          x2={left + width}
-          y2={pointerY}
-          stroke="var(--muted)"
-          strokeWidth={1}
-          strokeDasharray="3 3"
-          pointerEvents="none"
-        />
-      )}
-      {activeX !== undefined &&
-        series.flatMap((s) =>
-          active.flatMap((key) => {
-            if (isMotorMetric(key)) {
-              return (s.motors ?? []).flatMap((motor) => {
-                const value = valueAtTime(s, timeMs, key, motor, unit);
-                return value === undefined
-                  ? []
-                  : [
-                      <ActiveSampleDot
-                        key={`${s.id}-${key}-${motor}`}
-                        x={activeX}
-                        yAxisId={key}
-                        value={value}
-                        color={metrics[key].color}
-                      />,
-                    ];
-              });
-            }
-            const value = valueAtTime(s, timeMs, key, undefined, unit);
-            return value === undefined
-              ? []
-              : [
-                  <ActiveSampleDot
-                    key={`${s.id}-${key}`}
-                    x={activeX}
-                    yAxisId={key}
-                    value={value}
-                    color={metrics[key].color}
-                  />,
-                ];
-          }),
-        )}
-    </g>
+      <canvas aria-hidden="true" className="chart-crosshair" ref={overlayRef} />
+    </>
   );
 }
 type TooltipProps = {
@@ -1080,15 +867,13 @@ function ChartTooltip({
   const rows = baseRows
     .map((row) => ({
       ...row,
-      values: series.map((s) =>
-        valueAtTime(s, timeMs, row.metric, row.motor, unit),
-      ),
+      values: series.map((s) => valueAtTime(s, timeMs, row.metric, row.motor)),
     }))
     .filter((row) => row.values.some((value) => value !== undefined));
   if (!rows.length) return null;
   return (
     <div className="chart-tooltip">
-      <div className="tooltip-time">{seconds.toFixed(2)} s</div>
+      <div className="tooltip-time">{seconds.toFixed(3)} s</div>
       <div className="tooltip-legend">
         {series.map((s, index) => {
           const pattern = chartPattern(index);
@@ -1193,7 +978,28 @@ function ChartTooltip({
     </div>
   );
 }
+export function pointerDelta(
+  curve: PlottedCurve,
+  point: PlottedPoint,
+  pinnedSeconds: number,
+) {
+  const baseline =
+    pinnedSeconds > (curve.endMs ?? Infinity) / 1000
+      ? undefined
+      : curveValue(curve.points, pinnedSeconds);
+  return {
+    deltaMs: (point.seconds - pinnedSeconds) * 1000,
+    deltaPercent: percentDifference(point.value, baseline),
+  };
+}
+function signedDelta(value: number | undefined, unit: string) {
+  if (value === undefined) return "—";
+  const rounded = Number(value.toFixed(1));
+  return (rounded > 0 ? "+" : "") + rounded.toFixed(1) + unit;
+}
 type FreePointerSample = {
+  deltaMs: number;
+  deltaPercent?: number;
   key: string;
   x: number;
   y: number;
@@ -1249,18 +1055,22 @@ function ChartPointerTip({
         <span className="chart-pointer-meta">
           {seriesCount > 1 ? `#${pointer.seriesIndex + 1} ` : ""}
           {metrics[pointer.metric].label}
-          {motorLabel} · {pointer.seconds.toFixed(2)} s
+          {motorLabel} · {pointer.seconds.toFixed(3)} s
+        </span>
+        <span className="chart-pointer-meta chart-pointer-delta">
+          Δ {signedDelta(pointer.deltaPercent, "%")} · Δt{" "}
+          {signedDelta(pointer.deltaMs, " ms")}
         </span>
       </div>
     </>
   );
 }
-export function MeasurementsChart({
+export const MeasurementsChart = memo(function MeasurementsChart({
   series,
   selected,
   unit,
   live = false,
-  smooth = false,
+  smooth = 0,
   zoom,
   onZoomChange,
   resetKey,
@@ -1269,12 +1079,11 @@ export function MeasurementsChart({
   selected: Metric[];
   unit: LoadUnit;
   live?: boolean;
-  smooth?: boolean;
+  smooth?: number;
   zoom?: TimeRange;
   onZoomChange?: (range: TimeRange | undefined) => void;
   resetKey?: string;
 }) {
-  const pointerYRef = useRef<number | undefined>(undefined);
   const chartRef = useRef<HTMLDivElement>(null);
   const scaleProbeRef = useRef<PlotScaleProbeState>({ yScales: {} });
   const pinnedRef = useRef(false);
@@ -1282,32 +1091,53 @@ export function MeasurementsChart({
   const [freePointer, setFreePointer] = useState<FreePointerSample>();
   const [canvasHover, setCanvasHover] = useState<CanvasHover>();
   const seriesKey = `${series.map((item) => item.id).join("\u0000")}\u0000${resetKey ?? ""}`;
-  const renderedSeries = useMemo(
-    () =>
-      series.map((item) => {
-        const samples = smooth
-          ? smoothChartSamples(item.samples)
-          : item.samples;
-        return {
-          ...item,
-          samples,
-          _efficiency: selected.includes("efficiency")
-            ? efficiencySeries(samples)
-            : undefined,
-        };
-      }),
-    [series, smooth, selected],
-  );
   const active = useMemo(
     () =>
       metricOrder.filter(
         (key) =>
           selected.includes(key) &&
-          (!isMotorMetric(key) || renderedSeries.some((s) => s.motors?.length)),
+          (!isMotorMetric(key) || series.some((s) => s.motors?.length)),
       ),
-    [renderedSeries, selected],
+    [series, selected],
   );
-  const motorMetrics = active.filter(isMotorMetric);
+  const cache = useRef<{ key: string; items: ChartSeries[] } | undefined>(
+    undefined,
+  );
+  const cacheKey = JSON.stringify([
+    seriesKey,
+    active,
+    unit,
+    smooth,
+    series.map((s) => s.motors),
+  ]);
+  const renderedSeries = useMemo(
+    () =>
+      series.map((item, index) => {
+        const prev =
+          live && cache.current?.key === cacheKey
+            ? cache.current.items[index]
+            : undefined;
+        const n = prev?.samples.length ?? 0;
+        const append =
+          prev &&
+          n &&
+          item.samples.length >= n &&
+          item.samples[0] === prev.samples[0] &&
+          item.samples[n - 1] === prev.samples[n - 1];
+        return plotSeries(
+          item,
+          index,
+          active,
+          unit,
+          smooth,
+          append ? prev : undefined,
+        );
+      }),
+    [series, active, unit, smooth, live, cacheKey],
+  );
+  useLayoutEffect(() => {
+    cache.current = live ? { key: cacheKey, items: renderedSeries } : undefined;
+  }, [live, cacheKey, renderedSeries]);
   const motorNumbers = useMemo(
     () =>
       Array.from(new Set(renderedSeries.flatMap((s) => s.motors ?? []))).sort(
@@ -1316,109 +1146,16 @@ export function MeasurementsChart({
     [renderedSeries],
   );
   const numberedMotors = motorNumbers.length > 1;
-  const plottedCurves = useMemo<PlottedCurve[]>(() => {
-    const curves: PlottedCurve[] = [];
-    renderedSeries.forEach((item, seriesIndex) => {
-      // The live canvas draws every sample. Bound the extra hover hit-test
-      // work while recording, then expose every point in a full MQTB run.
-      const stride = Math.max(
-        1,
-        Math.ceil(item.samples.length / (live ? 1000 : 5000)),
-      );
-      const indexes = item.samples.flatMap((_, sampleIndex) =>
-        sampleIndex % stride && sampleIndex !== item.samples.length - 1
-          ? []
-          : [sampleIndex],
-      );
-      for (const metric of active) {
-        if (isMotorMetric(metric)) {
-          (item.motors ?? []).forEach((motor) => {
-            const points: PlottedPoint[] = indexes.flatMap((sampleIndex) => {
-              const sample = item.samples[sampleIndex];
-              const value = measurementValue(sample, metric, motor, unit);
-              return typeof value === "number" && Number.isFinite(value)
-                ? [
-                    {
-                      seconds: metricTimeMs(sample, metric) / 1000,
-                      value,
-                      seriesIndex,
-                      sampleIndex,
-                      metric,
-                      motor,
-                    },
-                  ]
-                : [];
-            });
-            if (points.length)
-              curves.push({
-                key: `${item.id}-${metric}-${motor}`,
-                metric,
-                seriesIndex,
-                motor,
-                points,
-              });
-          });
-          continue;
-        }
-        const points: PlottedPoint[] = indexes.flatMap((sampleIndex) => {
-          const sample = item.samples[sampleIndex];
-          const value =
-            metric === "efficiency"
-              ? item._efficiency?.[sampleIndex]
-              : measurementValue(sample, metric, undefined, unit);
-          return typeof value === "number" && Number.isFinite(value)
-            ? [
-                {
-                  seconds: metricTimeMs(sample, metric) / 1000,
-                  value,
-                  seriesIndex,
-                  sampleIndex,
-                  metric,
-                },
-              ]
-            : [];
-        });
-        if (points.length)
-          curves.push({
-            key: `${item.id}-${metric}`,
-            metric,
-            seriesIndex,
-            points,
-          });
-      }
-    });
-    return curves;
-  }, [active, renderedSeries, unit, live]);
-  const fullTimeRange = chartTimeRange(renderedSeries, active);
+  const plottedCurves = useMemo(
+    () => renderedSeries.flatMap((s) => s._curves),
+    [renderedSeries],
+  );
+  const fullTimeRange = useMemo(
+    () => chartTimeRange(series, active),
+    [series, active],
+  );
   const effectiveZoom =
     zoom && fullTimeRange ? clampTimeRange(zoom, fullTimeRange) : undefined;
-  const xDomain = effectiveZoom ?? ["dataMin", "dataMax"];
-  const visibleSpan = effectiveZoom
-    ? effectiveZoom[1] - effectiveZoom[0]
-    : undefined;
-  const latestSampleTime = renderedSeries.reduce(
-    (max, item) => Math.max(max, item.samples.at(-1)?.t ?? 0),
-    0,
-  );
-  const tickDigits =
-    visibleSpan !== undefined
-      ? visibleSpan < 1
-        ? 3
-        : visibleSpan < 10
-          ? 2
-          : 1
-      : latestSampleTime < 1000
-        ? 3
-        : 1;
-  const units = active.reduce<
-    Array<{ kind: "metric"; key: Metric } | { kind: "motors" }>
-  >((result, key) => {
-    if (isMotorMetric(key)) {
-      if (!result.some((unit) => unit.kind === "motors"))
-        result.push({ kind: "motors" });
-    } else result.push({ kind: "metric", key });
-    return result;
-  }, []);
   const trackPinnedPointer = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!pinnedRef.current) return;
     const chart = chartRef.current;
@@ -1457,7 +1194,9 @@ export function MeasurementsChart({
     const chartRect = chart.getBoundingClientRect();
     const rightRoom = area.x + area.width - nearest.x;
     const leftRoom = nearest.x - area.x;
+    if (!canvasHover) return;
     const next: FreePointerSample = {
+      ...pointerDelta(nearest.curve, nearest.point, canvasHover.seconds),
       key: `${nearest.curve.key}:${nearest.point.sampleIndex}`,
       x: surfaceRect.left - chartRect.left + nearest.x,
       y: surfaceRect.top - chartRect.top + nearest.y,
@@ -1466,24 +1205,19 @@ export function MeasurementsChart({
       motor: nearest.curve.motor,
       value: nearest.point.value,
       seconds: nearest.point.seconds,
-      placeLeft: rightRoom < 146 && leftRoom > rightRoom,
-      placeBelow: nearest.y - area.y < 60,
+      placeLeft: rightRoom < 192 && leftRoom > rightRoom,
+      placeBelow: nearest.y - area.y < 78,
     };
     setFreePointer((current) =>
       current?.key === next.key &&
       current.x === next.x &&
       current.y === next.y &&
+      current.deltaPercent === next.deltaPercent &&
       current.placeLeft === next.placeLeft &&
       current.placeBelow === next.placeBelow
         ? current
         : next,
     );
-  };
-  const trackPointer = (state: MouseHandlerDataParam) => {
-    if (pinnedRef.current) return;
-    const y = state.isTooltipActive ? state.activeCoordinate?.y : undefined;
-    pointerYRef.current =
-      typeof y === "number" && Number.isFinite(y) ? y : undefined;
   };
   const trackCanvasPointer = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     if (pinnedRef.current) return;
@@ -1532,53 +1266,21 @@ export function MeasurementsChart({
         : next,
     );
   };
-  const pinSample = (
-    state: MouseHandlerDataParam,
-    event?: { stopPropagation: () => void },
-  ) => {
-    if (pinnedRef.current || !state.isTooltipActive) return;
-    const y = state.activeCoordinate?.y;
-    if (
-      state.activeLabel == null ||
-      !Number.isFinite(Number(state.activeLabel)) ||
-      typeof y !== "number" ||
-      !Number.isFinite(y)
-    )
-      return;
-    event?.stopPropagation();
-    pointerYRef.current = y;
-    pinnedRef.current = true;
-    setFreePointer(undefined);
-    setPinned(true);
-  };
   function pinCanvasSample() {
     if (pinnedRef.current || !canvasHover) return;
-    pointerYRef.current = canvasHover.pointerY;
     pinnedRef.current = true;
     setFreePointer(undefined);
     setPinned(true);
-  }
-  function clearChartHover() {
-    chartRef.current?.querySelector(".recharts-wrapper")?.dispatchEvent(
-      new MouseEvent("mouseout", {
-        bubbles: true,
-        relatedTarget: document.body,
-      }),
-    );
   }
   const releasePin = () => {
     if (!pinnedRef.current) return;
-    clearChartHover();
     pinnedRef.current = false;
-    pointerYRef.current = undefined;
     setFreePointer(undefined);
     setCanvasHover(undefined);
     setPinned(false);
   };
   useEffect(() => {
-    clearChartHover();
     pinnedRef.current = false;
-    pointerYRef.current = undefined;
     setFreePointer(undefined);
     setCanvasHover(undefined);
     setPinned(false);
@@ -1588,7 +1290,7 @@ export function MeasurementsChart({
     setFreePointer(undefined);
   }, [activeKey, seriesKey, smooth, unit]);
   const hasSamples = renderedSeries.some((s) => s.samples.length);
-  const isCanvas = live && hasSamples;
+  const isCanvas = hasSamples;
   const canvasZoomRef = useRef({
     fullRange: fullTimeRange,
     range: effectiveZoom,
@@ -1650,7 +1352,6 @@ export function MeasurementsChart({
           series={renderedSeries}
           active={active}
           plottedCurves={plottedCurves}
-          unit={unit}
           fullTimeRange={fullTimeRange}
           zoom={zoom}
           hover={canvasHover}
@@ -1661,157 +1362,6 @@ export function MeasurementsChart({
           }}
           onPin={pinCanvasSample}
         />
-      ) : hasSamples ? (
-        <ResponsiveContainer width="100%" height="100%">
-          <LineChart
-            margin={{ top: 12, right: 8, bottom: 4, left: 8 }}
-            onMouseMove={trackPointer}
-            onMouseLeave={() => {
-              if (!pinnedRef.current) pointerYRef.current = undefined;
-            }}
-            onClick={pinSample}
-          >
-            <HorizontalZoom
-              containerRef={chartRef}
-              fullRange={fullTimeRange}
-              range={effectiveZoom}
-              onChange={onZoomChange}
-              onInteract={releasePin}
-            />
-            <PlotScaleProbe
-              probeRef={scaleProbeRef}
-              active={active}
-              chartRef={chartRef}
-            />
-            <CartesianGrid
-              stroke="var(--border)"
-              strokeDasharray="3 4"
-              vertical={false}
-            />
-            <XAxis
-              type="number"
-              dataKey="seconds"
-              domain={xDomain}
-              allowDataOverflow={!!effectiveZoom}
-              stroke="var(--muted)"
-              tickFormatter={(v) => `${Number(v).toFixed(tickDigits)}s`}
-            />
-            {active.map((key, i) => (
-              <YAxis
-                key={key}
-                yAxisId={key}
-                orientation={i % 2 ? "right" : "left"}
-                stroke={metrics[key].color}
-                width={active.length > 4 ? 32 : 46}
-                tickCount={5}
-                domain={key === "throttle" ? [0, 100] : ["auto", "auto"]}
-                label={{
-                  value: metricUnit(key, unit),
-                  position: "insideTop",
-                  fill: metrics[key].color,
-                }}
-                tickFormatter={(v) =>
-                  Number(v).toLocaleString(undefined, {
-                    maximumFractionDigits: key === "rpm" ? 2 : 1,
-                  })
-                }
-              />
-            ))}
-            <Tooltip
-              content={
-                <ChartTooltip
-                  series={renderedSeries}
-                  activeMetrics={active}
-                  unit={unit}
-                />
-              }
-              cursor={
-                <ChartCursor
-                  pointerYRef={pointerYRef}
-                  series={renderedSeries}
-                  active={active}
-                  unit={unit}
-                />
-              }
-              wrapperStyle={{ zIndex: 5, pointerEvents: "none" }}
-              isAnimationActive={false}
-              active={pinned ? true : undefined}
-            />
-            {renderedSeries.flatMap((s, index) => {
-              const stride = Math.max(1, Math.ceil(s.samples.length / 5000));
-              const points = s.samples.flatMap((q, sampleIndex) =>
-                sampleIndex % stride && sampleIndex !== s.samples.length - 1
-                  ? []
-                  : [
-                      {
-                        ...q,
-                        seconds: q.t / 1000,
-                        thrustG:
-                          q.thrustG === undefined
-                            ? undefined
-                            : q.thrustG * loadUnits[unit].factor,
-                        efficiency: s._efficiency?.[sampleIndex],
-                      },
-                    ],
-              );
-              const linePoints = (key: Metric) =>
-                points.map((point) => ({
-                  ...point,
-                  seconds: metricTimeMs(point, key) / 1000,
-                }));
-              const strokeDasharray = chartPattern(index).dash;
-              return units.flatMap((axis) => {
-                if (axis.kind === "metric") {
-                  const key = axis.key;
-                  return [
-                    <Line
-                      key={`${s.id}-${key}`}
-                      name={`${seriesLabel(s)} · ${metrics[key].label} (${metricUnit(key, unit)})`}
-                      data={linePoints(key)}
-                      dataKey={key}
-                      type="stepAfter"
-                      yAxisId={key}
-                      stroke={metrics[key].color}
-                      strokeDasharray={strokeDasharray}
-                      dot={false}
-                      activeDot={false}
-                      strokeWidth={1.8}
-                      isAnimationActive={false}
-                      connectNulls={false}
-                    />,
-                  ];
-                }
-                return (s.motors ?? []).flatMap((motor) =>
-                  motorMetrics.map((key) => {
-                    const label = `${metrics[key].label}${
-                      s.motors!.length > 1 ? ` ${motor + 1}` : ""
-                    }`;
-                    return (
-                      <Line
-                        key={`${s.id}-${key}-${motor}`}
-                        name={`${seriesLabel(s)} · ${label} (${metricUnit(key, unit)})`}
-                        data={linePoints(key).map((q) => ({
-                          ...q,
-                          value: measurementValue(q, key, motor, unit),
-                        }))}
-                        type="stepAfter"
-                        dataKey="value"
-                        yAxisId={key}
-                        stroke={metrics[key].color}
-                        strokeDasharray={strokeDasharray}
-                        dot={false}
-                        activeDot={false}
-                        strokeWidth={1.8}
-                        isAnimationActive={false}
-                        connectNulls={false}
-                      />
-                    );
-                  }),
-                );
-              });
-            })}
-          </LineChart>
-        </ResponsiveContainer>
       ) : (
         <div className="empty-chart">
           No samples. Run a profile to record measurements.
@@ -1856,4 +1406,4 @@ export function MeasurementsChart({
       )}
     </div>
   );
-}
+});

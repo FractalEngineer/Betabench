@@ -128,7 +128,7 @@ export interface BenchDevice {
   stop(): Promise<void>;
   reboot?(): Promise<void>;
   transport?: CliTransport;
-  sample(): Promise<SampleMeasurement>;
+  sample(pollMotorTelemetry?: boolean): Promise<SampleMeasurement>;
   tare(): Promise<void>;
   calibrate(grams: number): Promise<void>;
   saveCalibration(): Promise<void>;
