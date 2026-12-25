@@ -5,7 +5,7 @@
 
 A browser-based motor and ESC test bench using a Betaflight flight controller.
 
-**[Open Betabench](https://fractalengineer.github.io/Betabench/)** · [Implementation checklist](PLAN.md) · [Firmware and wiring](firmware/README.md) · [Firmware pull request #15868](https://github.com/betaflight/betaflight/pull/15868) · [MSP extension](firmware/PROTOCOL.md)
+**[Open Betabench](https://fractalengineer.github.io/Betabench/)** · [Bench wiki and hardware troubleshooting](docs/WIKI.md) · [Implementation checklist](PLAN.md) · [Firmware and wiring](firmware/README.md) · [Firmware pull request #15868](https://github.com/betaflight/betaflight/pull/15868) · [MSP extension](firmware/PROTOCOL.md)
 
 ![BetaBench running the MiniQuadTestBench profile with simulated current, voltage, power and thrust measurements](docs/images/mqtb-profile.png)
 
