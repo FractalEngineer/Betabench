@@ -23,6 +23,12 @@ export const MSP = {
 } as const;
 export const PROTOCOL_VERSION = 1;
 export const HX = { CONFIGURED: 1, FRESH: 2, SATURATED: 4 } as const;
+export const DSHOT = {
+  COMMAND_TYPE_BLOCKING: 1,
+  SPIN_DIRECTION_NORMAL: 7,
+  SPIN_DIRECTION_REVERSED: 8,
+  SAVE_SETTINGS: 12,
+} as const;
 export type Frame = { command: number; payload: Uint8Array; error: boolean };
 export function crc8(data: Uint8Array) {
   let crc = 0;

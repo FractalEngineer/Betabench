@@ -122,6 +122,7 @@ export interface BenchDevice {
   meterSettings?: MeterSettings;
   begin(): Promise<void>;
   motors(values: number[]): Promise<boolean | void>;
+  motorDirection(index: number, reversed: boolean): Promise<void>;
   stop(): Promise<void>;
   reboot?(): Promise<void>;
   transport?: CliTransport;

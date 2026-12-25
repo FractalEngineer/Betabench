@@ -536,6 +536,31 @@ describe("stock capability discovery", () => {
       request.mock.calls.some(([command]) => command === MSP.SET_MOTOR),
     ).toBe(false);
   });
+  it("saves per-motor DShot spin direction only while outputs are idle", async () => {
+    const { d, request } = controller();
+    await d.discover();
+    await d.begin();
+    request.mockClear();
+    await d.motorDirection(1, true);
+    expect(request).toHaveBeenCalledWith(
+      MSP.SEND_DSHOT_COMMAND,
+      new Uint8Array([1, 1, 2, 8, 12]),
+      2,
+      1000,
+    );
+    await d.motorDirection(1, false);
+    expect(request).toHaveBeenLastCalledWith(
+      MSP.SEND_DSHOT_COMMAND,
+      new Uint8Array([1, 1, 2, 7, 12]),
+      2,
+      1000,
+    );
+    await d.motors([1000, 1100, 1000, 1000]);
+    await expect(d.motorDirection(1, true)).rejects.toThrow("Stop all motors");
+    await expect(d.motorDirection(4, true)).rejects.toThrow(
+      "Invalid motor index",
+    );
+  });
   it.each([17, 18])(
     "uses %i-byte HX711 reads for browser tare, signed calibration and UID persistence",
     async (size) => {

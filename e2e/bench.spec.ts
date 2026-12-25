@@ -115,7 +115,9 @@ test("simulator, profile editing, run, history, calibration and exports", async 
   );
   const logRate = page.getByLabel("Log rate", { exact: true });
   const sampleCount = page.getByTestId("log-sample-count");
+  const logRateReading = page.locator(".log-rate-reading");
   await expect(logRate).toHaveValue("25");
+  await expect(logRateReading).toHaveText("Log rate: 25Hz / 0.04s");
   await expect(sampleCount).toHaveText("700 samples");
   await expect(logRate).toHaveAttribute("min", "5");
   await expect(logRate).toHaveAttribute("max", "50");
@@ -130,6 +132,7 @@ test("simulator, profile editing, run, history, calibration and exports", async 
   await logRate.focus();
   await logRate.press("End");
   await expect(logRate).toHaveValue("50");
+  await expect(logRateReading).toHaveText("Log rate: 50Hz / 0.02s");
   await expect(sampleCount).toHaveText("1,400 samples");
   await logRate.press("Home");
   await expect(sampleCount).toHaveText("140 samples");
@@ -137,6 +140,7 @@ test("simulator, profile editing, run, history, calibration and exports", async 
   await logRate.press("ArrowRight");
   await logRate.press("ArrowRight");
   await expect(logRate).toHaveValue("20");
+  await expect(logRateReading).toHaveText("Log rate: 20Hz / 0.05s");
   await expect(sampleCount).toHaveText("560 samples");
   await page
     .getByRole("combobox", { name: "Throttle profile", exact: true })
@@ -212,6 +216,16 @@ test("simulator, profile editing, run, history, calibration and exports", async 
   await expect(page.getByText("Voltage scale saved: 111")).toBeVisible();
 
   await page.getByLabel("Bench is secured and ready.").check();
+  const reverseMotor1 = page.getByRole("button", {
+    name: "Reverse motor 1 direction",
+  });
+  await expect(reverseMotor1).toHaveAttribute("aria-pressed", "false");
+  await reverseMotor1.click();
+  await expect(reverseMotor1).toHaveAttribute("aria-pressed", "true");
+  await expect(reverseMotor1).toContainText("REV");
+  await expect(
+    page.getByText("M1 direction reversed", { exact: true }),
+  ).toBeVisible();
   const calibrationSlider = page.getByLabel("Motor 1 throttle");
   await calibrationSlider.fill("50");
   await expect(

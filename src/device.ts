@@ -1,6 +1,6 @@
 import { loadCalibration, persistCalibration } from "./storage";
 import { tareCalibration, weightCalibration } from "./calibration";
-import { MSP, HX, Parser, frame, packed, view } from "./protocol";
+import { DSHOT, MSP, HX, Parser, frame, packed, view } from "./protocol";
 import type { CliTransport } from "./cli";
 import {
   EscTelemetryConditioner,
@@ -563,6 +563,28 @@ export class FlightController implements BenchDevice {
     this.commandedOutputs = [...values];
     return true;
   }
+  async motorDirection(index: number, reversed: boolean) {
+    if (
+      !Number.isInteger(index) ||
+      index < 0 ||
+      index >= this.identity.motorCount
+    )
+      throw Error("Invalid motor index");
+    if (this.commandedOutputs.some((value) => value > 1000))
+      throw Error("Stop all motors before reversing direction");
+    await this.link.request(
+      MSP.SEND_DSHOT_COMMAND,
+      new Uint8Array([
+        DSHOT.COMMAND_TYPE_BLOCKING,
+        index,
+        2,
+        reversed ? DSHOT.SPIN_DIRECTION_REVERSED : DSHOT.SPIN_DIRECTION_NORMAL,
+        DSHOT.SAVE_SETTINGS,
+      ]),
+      2,
+      1000,
+    );
+  }
   async stop() {
     const data = packed(this.identity.motorCount * 2, (v) => {
       for (let i = 0; i < this.identity.motorCount; i++)
@@ -914,6 +936,7 @@ export class Simulator implements BenchDevice {
     current: { id: 10, source: "adc", scale: 400, offset: 0 },
   };
   private values = [1000, 1000, 1000, 1000];
+  private reversed = [false, false, false, false];
   private active = false;
   private sequence = 0;
   async begin() {
@@ -922,6 +945,14 @@ export class Simulator implements BenchDevice {
   async motors(values: number[]) {
     if (!this.active) throw Error("Simulator session stopped");
     this.values = [...values];
+  }
+  async motorDirection(index: number, reversed: boolean) {
+    if (!this.active) throw Error("Simulator session stopped");
+    if (!Number.isInteger(index) || index < 0 || index >= this.values.length)
+      throw Error("Invalid motor index");
+    if (this.values.some((value) => value > 1000))
+      throw Error("Stop all motors before reversing direction");
+    this.reversed[index] = reversed;
   }
   async stop() {
     this.values.fill(1000);

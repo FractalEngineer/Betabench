@@ -573,24 +573,26 @@ main {
 }
 .log-rate-control > span {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: 12px;
+}
+.log-rate-reading {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  white-space: nowrap;
 }
 .log-rate-control output {
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
-.log-rate-value {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  white-space: nowrap;
-}
-.log-rate-value small {
+.log-rate-control > span > small {
+  margin-left: auto;
   color: var(--muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .log-rate-control input[type="range"] {
   width: 100%;
@@ -761,6 +763,12 @@ main {
   grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
   gap: 10px 22px;
 }
+.calibration-motor-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
 .motor-slider {
   display: grid;
   grid-template-columns: 26px minmax(0, 1fr) 44px;
@@ -780,6 +788,18 @@ main {
   color: var(--text);
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+.motor-direction {
+  min-width: 54px;
+  padding: 5px 7px;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.motor-direction[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 .cli-quick {
   display: flex;

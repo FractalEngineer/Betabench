@@ -240,6 +240,12 @@ Calibrate current at a current where the external meter is accurate and well
 above the sensor offset. A zero-load current reading is useful for checking
 offset, not for setting gain.
 
+Motor spin sliders can load the current sensor or check that each motor turns
+freely. The **FWD/REV** button beside each slider changes that ESC's DShot spin
+direction and saves it. Betabench stops all outputs first because the blocking
+DShot command briefly disables the motor outputs; re-enable or raise the
+slider after the direction change completes.
+
 ### Load cell
 
 With the stand empty and mechanically settled:
@@ -272,8 +278,9 @@ and calibration live in browser storage; export anything that matters.
 
 Choose the profile, select the active motor outputs, give the run useful
 equipment and firmware notes, choose a log rate, and enable the outputs for
-this run. The default log rate is 25 Hz. The rate slider covers 5–50 Hz, and
-the app displays the expected sample count for the current profile.
+this run. The default log rate is 25 Hz. The rate slider covers 5–50 Hz and
+displays the rate with its sample interval, for example `50Hz / 0.02s`, plus
+the expected sample count for the current profile.
 
 The sequence for **Run profile** is:
 

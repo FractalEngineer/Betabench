@@ -43,6 +43,7 @@ import {
   Power,
   Radio,
   RefreshCw,
+  RotateCcw,
   RotateCw,
   Save,
   Scale,
@@ -92,6 +93,7 @@ const fmt = (v: number | undefined, d = 2) =>
   v === undefined || !Number.isFinite(v) ? "—" : v.toFixed(d);
 const LIVE_WINDOW_MS = 30000;
 const LIVE_LIMIT = 4000;
+const DIRECTION_STOP_MS = 250;
 // Recharts is the heaviest main-thread work. Active recordings use a lightweight
 // canvas plot so 50 Hz USB polling is not blocked by chart repaints.
 const RUN_RENDER_INTERVAL_MS = 200;
@@ -129,6 +131,8 @@ export default function App() {
   const [live, setLive] = useState<Sample[]>([]);
   const [held, setHeld] = useState<Sample[]>();
   const [manual, setManual] = useState<number[]>([]);
+  const [motorReversed, setMotorReversed] = useState<boolean[]>([]);
+  const [reversingMotor, setReversingMotor] = useState<number>();
   const [cliLog, setCliLog] = useState<CliLine[]>([]);
   const [cliInput, setCliInput] = useState("");
   const [cliHistory, setCliHistory] = useState<string[]>([]);
@@ -190,6 +194,7 @@ export default function App() {
   const busyRef = useRef(false);
   const liveStart = useRef<number | undefined>(undefined);
   const manualRef = useRef<number[]>([]);
+  const reversingMotorRef = useRef<number | undefined>(undefined);
   const manualArmed = useRef(false);
   const manualGeneration = useRef(0);
   const manualChain = useRef<Promise<void>>(Promise.resolve());
@@ -262,6 +267,9 @@ export default function App() {
     const values = Array(device?.identity.motorCount ?? 0).fill(0);
     manualRef.current = values;
     setManual(values);
+    setMotorReversed(values.map(() => false));
+    reversingMotorRef.current = undefined;
+    setReversingMotor(undefined);
     setLive([]);
     setHeld(undefined);
     liveStart.current = undefined;
@@ -581,9 +589,83 @@ export default function App() {
       );
     });
   }
+  function reverseMotorDirection(index: number) {
+    if (
+      !device ||
+      !enabled ||
+      running ||
+      busyRef.current ||
+      cliRef.current ||
+      reversingMotorRef.current !== undefined
+    )
+      return;
+    setError("");
+    const target = device;
+    const reversed = !(motorReversed[index] ?? false);
+    const hadOutput = manualRef.current.some((value) => value > 0);
+    const stopped = manualRef.current.map(() => 0);
+    const outputs = stopped.map(() => 1000);
+    manualRef.current = stopped;
+    setManual(stopped);
+    reversingMotorRef.current = index;
+    setReversingMotor(index);
+    const generation = manualGeneration.current;
+    void queueManual(async () => {
+      try {
+        if (
+          target !== deviceRef.current ||
+          generation !== manualGeneration.current
+        )
+          return;
+        if (!manualArmed.current) {
+          await target.begin();
+          if (
+            target !== deviceRef.current ||
+            generation !== manualGeneration.current
+          )
+            return;
+          manualArmed.current = true;
+        }
+        await target.motors(outputs);
+        if (hadOutput)
+          await new Promise((resolve) =>
+            setTimeout(resolve, DIRECTION_STOP_MS),
+          );
+        if (
+          target !== deviceRef.current ||
+          generation !== manualGeneration.current
+        )
+          return;
+        await target.motorDirection(index, reversed);
+        if (
+          target !== deviceRef.current ||
+          generation !== manualGeneration.current
+        )
+          return;
+        setMotorReversed((current) =>
+          current.map((value, motor) => (motor === index ? reversed : value)),
+        );
+        setStatus(
+          `M${index + 1} direction ${reversed ? "reversed" : "normal"}`,
+        );
+      } catch (e) {
+        if (generation !== manualGeneration.current) return;
+        setEnabled(false);
+        await releaseManual();
+        throw e;
+      } finally {
+        if (generation === manualGeneration.current) {
+          reversingMotorRef.current = undefined;
+          setReversingMotor(undefined);
+        }
+      }
+    });
+  }
   async function releaseManual() {
     manualGeneration.current++;
     manualArmed.current = false;
+    reversingMotorRef.current = undefined;
+    setReversingMotor(undefined);
     const zeroed = manualRef.current.map(() => 0);
     manualRef.current = zeroed;
     setManual(zeroed);
@@ -1302,13 +1384,15 @@ export default function App() {
                   </div>
                   <label className="log-rate-control">
                     <span>
-                      Log rate
-                      <span className="log-rate-value">
-                        <output>{targetHz} Hz</output>
-                        <small data-testid="log-sample-count">
-                          {estimatedSamples.toLocaleString()} samples
-                        </small>
+                      <span className="log-rate-reading">
+                        Log rate:{" "}
+                        <output>
+                          {targetHz}Hz / {Number((1 / targetHz).toFixed(4))}s
+                        </output>
                       </span>
+                      <small data-testid="log-sample-count">
+                        {estimatedSamples.toLocaleString()} samples
+                      </small>
                     </span>
                     <input
                       type="range"
@@ -2239,13 +2323,40 @@ export default function App() {
                       </label>
                       <div className="motor-sliders">
                         {manual.map((value, i) => (
-                          <MotorThrottleSlider
-                            key={i}
-                            motor={i}
-                            value={value}
-                            disabled={!enabled || running}
-                            onChange={(next) => void setManualMotor(i, next)}
-                          />
+                          <div className="calibration-motor-row" key={i}>
+                            <MotorThrottleSlider
+                              motor={i}
+                              value={value}
+                              disabled={
+                                !enabled ||
+                                running ||
+                                fcLocked ||
+                                reversingMotor !== undefined
+                              }
+                              onChange={(next) => void setManualMotor(i, next)}
+                            />
+                            <button
+                              type="button"
+                              className="motor-direction"
+                              aria-label={`Reverse motor ${i + 1} direction`}
+                              aria-pressed={motorReversed[i] ?? false}
+                              title={
+                                motorReversed[i]
+                                  ? `Restore M${i + 1} normal spin direction`
+                                  : `Reverse M${i + 1} spin direction`
+                              }
+                              disabled={
+                                !enabled ||
+                                running ||
+                                fcLocked ||
+                                reversingMotor !== undefined
+                              }
+                              onClick={() => reverseMotorDirection(i)}
+                            >
+                              <RotateCcw size={13} />
+                              <span>{motorReversed[i] ? "REV" : "FWD"}</span>
+                            </button>
+                          </div>
                         ))}
                       </div>
                       <div className="actions calibration-stop">
