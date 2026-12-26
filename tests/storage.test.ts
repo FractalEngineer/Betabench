@@ -33,6 +33,18 @@ describe("local results", () => {
     expect(saved.calibration).toEqual(r.calibration);
     await store.deleteRun(r.id);
   });
+  it("updates run notes without rewriting the saved samples", async () => {
+    const r = run();
+    await store.saveRun(r);
+    await store.updateRunNotes(r.id, "updated motor notes");
+    const saved = (await store.runs()).find((x) => x.id === r.id)!;
+    expect(saved.notes).toBe("updated motor notes");
+    expect(saved.samples).toHaveLength(1);
+    await expect(store.updateRunNotes("missing-run", "notes")).rejects.toThrow(
+      "Saved run not found",
+    );
+    await store.deleteRun(r.id);
+  });
   it("exports units and leaves missing measurements empty", () => {
     const r = run();
     r.samples[0].current = 1.25;

@@ -63,6 +63,14 @@ export const store = {
     });
     await tx.done;
   },
+  async updateRunNotes(id: string, notes: string) {
+    const d = await db();
+    const tx = d.transaction("runs", "readwrite");
+    const current = await tx.store.get(id);
+    if (!current) throw Error("Saved run not found");
+    await tx.store.put({ ...current, notes });
+    await tx.done;
+  },
   async appendRun(metadata: Run, samples: Sample[], start: number) {
     const d = await db();
     const tx = d.transaction(["runs", "chunks"], "readwrite");

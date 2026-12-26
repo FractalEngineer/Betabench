@@ -277,6 +277,44 @@ test("simulator, profile editing, run, history, calibration and exports", async 
   await expect(calibrate).not.toHaveClass(/primary/);
   expect(errors).toEqual([]);
 });
+test("saved runs update history immediately and edit notes inline", async ({
+  page,
+}) => {
+  await page.goto("");
+  await page.getByRole("button", { name: "Try simulator" }).click();
+  await page
+    .getByRole("combobox", { name: "Throttle profile", exact: true })
+    .click();
+  await page
+    .getByRole("option", { name: "0 → 100 → 0 sweep", exact: true })
+    .click();
+  await page.getByLabel("Point 2 time").fill("0.5");
+  await page.getByLabel("Point 3 time").fill("1");
+  await page.getByLabel("Notes").fill("Initial note");
+  await page.getByLabel("Bench is secured and ready.").check();
+  await page.getByRole("button", { name: /Run profile/ }).click();
+  await expect(page.getByText("Profile complete", { exact: true })).toBeVisible(
+    { timeout: 15000 },
+  );
+  const historyButton = page.getByRole("button", { name: "Run history" });
+  await expect(historyButton.locator(".count")).toHaveText("1");
+  await expect(historyButton).toHaveClass(/history-save-flash/);
+  await historyButton.click();
+  const row = page.locator(".run-row").first();
+  await row.getByRole("button", { name: "Edit run notes" }).click();
+  const field = row.getByLabel("Run notes");
+  await expect(field).toHaveValue("Initial note");
+  await field.fill("Updated bench note");
+  await field.press("Enter");
+  await expect(row.locator(".run-notes-trigger")).toContainText(
+    "Updated bench note",
+  );
+  await page.reload();
+  await page.getByRole("button", { name: "Run history" }).click();
+  await expect(
+    page.locator(".run-row").first().locator(".run-notes-trigger"),
+  ).toContainText("Updated bench note");
+});
 test("stopping during tare never creates a run or starts the countdown", async ({
   page,
 }) => {

@@ -121,6 +121,9 @@ export default function App() {
   const [sample, setSample] = useState<Partial<Sample>>({});
   const [activeRun, setActiveRun] = useState<Run>();
   const [runs, setRuns] = useState<Run[]>([]);
+  const [editingRunId, setEditingRunId] = useState<string>();
+  const [runNotesDraft, setRunNotesDraft] = useState("");
+  const [historyFlashKey, setHistoryFlashKey] = useState(0);
   const [overlays, setOverlays] = useState<string[]>([]);
   const [live, setLive] = useState<Sample[]>([]);
   const [held, setHeld] = useState<Sample[]>();
@@ -200,8 +203,33 @@ export default function App() {
   const selectAllRuns = useRef<HTMLInputElement>(null);
   const renderAt = useRef(0);
   const chartReset = useRef(false);
+  const skipRunNotesSave = useRef(false);
   async function refresh() {
-    setRuns(await store.runs());
+    const next = await store.runs();
+    setRuns(next);
+    return next;
+  }
+  function beginRunNotesEdit(run: Run) {
+    skipRunNotesSave.current = false;
+    setRunNotesDraft(run.notes);
+    setEditingRunId(run.id);
+  }
+  async function commitRunNotes(run: Run) {
+    if (editingRunId !== run.id) return;
+    const notes = runNotesDraft.trim();
+    setEditingRunId(undefined);
+    if (notes === run.notes) return;
+    try {
+      await store.updateRunNotes(run.id, notes);
+      setRuns((current) =>
+        current.map((item) => (item.id === run.id ? { ...item, notes } : item)),
+      );
+      setStatus("Run notes saved");
+    } catch (e) {
+      setError(String(e));
+      setEditingRunId(run.id);
+      setRunNotesDraft(runNotesDraft);
+    }
   }
   function changeSmoothing(next: number) {
     setSmooth(next);
@@ -223,6 +251,13 @@ export default function App() {
   useEffect(() => {
     setHistoryZoom(undefined);
   }, [overlays.join("\u0000")]);
+  useEffect(() => {
+    if (tab !== "history") {
+      skipRunNotesSave.current = false;
+      setEditingRunId(undefined);
+      setRunNotesDraft("");
+    }
+  }, [tab]);
   useEffect(() => {
     void Promise.all([store.profiles(), store.runs()])
       .then(([p, r]) => {
@@ -461,11 +496,19 @@ export default function App() {
             else render();
           }
           if (run.state !== "running") {
-            if (controller.current === c) controller.current = undefined;
+            const justFinished = controller.current === c;
+            if (justFinished) controller.current = undefined;
             runningRef.current = false;
             setRunning(false);
             setEnabled(false);
             setHeld(run.samples);
+            if (justFinished)
+              void refresh()
+                .then((savedRuns) => {
+                  if (savedRuns.some((saved) => saved.id === run.id))
+                    setHistoryFlashKey((value) => value + 1);
+                })
+                .catch((e) => setError(String(e)));
           }
         },
         targetHz,
@@ -1117,8 +1160,12 @@ export default function App() {
             ] as const
           ).map(([key, label, icon]) => (
             <button
-              key={key}
-              className={tab === key ? "nav-active" : ""}
+              key={`${key}-${key === "history" ? historyFlashKey : 0}`}
+              className={`${tab === key ? "nav-active" : ""}${
+                key === "history" && historyFlashKey
+                  ? " history-save-flash"
+                  : ""
+              }`.trim()}
               onClick={() => switchTab(key)}
               aria-label={label}
               title={sidebarCollapsed ? label : undefined}
@@ -1854,8 +1901,61 @@ export default function App() {
                               {missedLogRate(r) && serialHint(r)}
                               {captureWarnings(r)}
                             </p>
-                            <small>
-                              {r.notes || r.identity.name} · {r.reason}
+                            <small className="run-notes-line">
+                              {editingRunId === r.id ? (
+                                <textarea
+                                  className="run-notes-input"
+                                  aria-label="Run notes"
+                                  rows={1}
+                                  autoFocus
+                                  value={runNotesDraft}
+                                  onChange={(event) =>
+                                    setRunNotesDraft(event.target.value)
+                                  }
+                                  onFocus={(event) =>
+                                    event.currentTarget.setSelectionRange(
+                                      event.currentTarget.value.length,
+                                      event.currentTarget.value.length,
+                                    )
+                                  }
+                                  onKeyDown={(event) => {
+                                    if (event.key === "Escape") {
+                                      event.preventDefault();
+                                      skipRunNotesSave.current = true;
+                                      setEditingRunId(undefined);
+                                    } else if (
+                                      event.key === "Enter" &&
+                                      !event.shiftKey
+                                    ) {
+                                      event.preventDefault();
+                                      event.currentTarget.blur();
+                                    }
+                                  }}
+                                  onBlur={() => {
+                                    if (skipRunNotesSave.current) {
+                                      skipRunNotesSave.current = false;
+                                      return;
+                                    }
+                                    void commitRunNotes(r);
+                                  }}
+                                />
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="run-notes-trigger"
+                                  aria-label="Edit run notes"
+                                  disabled={running}
+                                  onClick={() => beginRunNotesEdit(r)}
+                                >
+                                  {r.notes.trim() || "Add notes"}
+                                </button>
+                              )}
+                              {" · "}
+                              <span>
+                                {!r.notes.trim()
+                                  ? `${r.identity.name} · ${r.reason}`
+                                  : r.reason}
+                              </span>
                             </small>
                             <dl
                               className="run-summary"
