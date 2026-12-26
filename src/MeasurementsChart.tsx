@@ -130,7 +130,7 @@ export type ChartSeries = {
 };
 const seriesLabel = (series: ChartSeries) =>
   series.notes?.trim() || series.name;
-const metricUnit = (key: Metric, unit: LoadUnit) =>
+export const metricUnit = (key: Metric, unit: LoadUnit) =>
   key === "thrustG" ? unit : metrics[key].unit;
 const EFFICIENCY_GATE_START_W = 0.5;
 const EFFICIENCY_GATE_FULL_W = 2;
@@ -468,7 +468,7 @@ export function plotSeries(
   }
   return { ...item, _curves: curves };
 }
-function formatMeasurement(value: number | undefined, key: Metric) {
+export function formatMeasurement(value: number | undefined, key: Metric) {
   if (value === undefined) return "—";
   const digits = key === "throttle" ? 1 : key === "escTemp" ? 0 : 2;
   return value.toLocaleString(undefined, {
@@ -476,7 +476,7 @@ function formatMeasurement(value: number | undefined, key: Metric) {
     maximumFractionDigits: digits,
   });
 }
-function percentDifference(
+export function percentDifference(
   value: number | undefined,
   baseline: number | undefined,
 ) {

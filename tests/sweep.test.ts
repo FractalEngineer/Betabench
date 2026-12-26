@@ -10,6 +10,7 @@ import {
   wireGrid,
 } from "../src/sweep";
 import { sweepStore } from "../src/storage";
+import { sweepValue } from "../src/SweepCursor";
 import type { Run } from "../src/types";
 
 function run(voltage: number, times = [0, 20, 40]): Run {
@@ -33,6 +34,21 @@ function run(voltage: number, times = [0, 20, 40]): Run {
     })),
   };
 }
+
+it("compares surfaces at the same time and voltage without filling gaps", () => {
+  const grid = {
+    x: [0, 1, 2],
+    y: [3, 4],
+    z: [
+      [10, 20, null],
+      [30, 40, 50],
+    ],
+  };
+  expect(sweepValue(grid, { seconds: 0.5, voltage: 3.5 })).toBe(25);
+  expect(sweepValue(grid, { seconds: 1, voltage: 3 })).toBe(20);
+  expect(sweepValue(grid, { seconds: 1.5, voltage: 3.5 })).toBeUndefined();
+  expect(sweepValue(grid, { seconds: 1, voltage: 4.1 })).toBeUndefined();
+});
 
 it("orders rows by first voltage and interpolates on the profile clock without extrapolating", () => {
   const low = run(3, [0, 40]);

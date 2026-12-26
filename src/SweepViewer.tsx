@@ -1,6 +1,7 @@
 import type { Data, Scene, PlotlyHTMLElement } from "plotly.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { SweepCursor } from "./SweepCursor";
 import type { LoadUnit } from "./calibration";
 import {
   metrics,
@@ -85,6 +86,7 @@ export function Viewer({
   });
   const [error, setError] = useState("");
   const graph = useRef<HTMLDivElement>(null);
+  const [plot, setPlot] = useState<PlotlyHTMLElement>();
   const multi = selected.length > 1;
   const comparing = charts.length > 1;
   const nets = multi || comparing;
@@ -109,8 +111,9 @@ export function Viewer({
 
           const grid = multi ? relativeSurface(raw, peak) : raw;
           const traces: Data[] = [];
-          if (hasSurface(raw)) {
-            const color = comparing && !multi ? chartColor(index) : info.color;
+          const visible = hasSurface(raw);
+          const color = comparing && !multi ? chartColor(index) : info.color;
+          if (visible) {
             const colorscale: [number, string][] = [
               [0, color],
               [1, color],
@@ -124,22 +127,7 @@ export function Viewer({
               opacity: nets ? Math.max(0.09, 0.24 / charts.length) : 1,
               showlegend: false,
               colorbar: { thickness: 14, len: 0.8 },
-              // Plotly accepts a text matrix for surfaces, though its shared
-              // trace declaration only describes a one-dimensional array.
-              hoverinfo: "text",
-              text: raw.z.map((row, i) =>
-                row.map((value, j) =>
-                  value === null
-                    ? ""
-                    : raw.x[j].toFixed(3) +
-                      " s · " +
-                      raw.y[i].toFixed(2) +
-                      " V start<br>" +
-                      label +
-                      " = " +
-                      value.toFixed(3),
-                ),
-              ) as unknown as string[],
+              hoverinfo: "none",
             });
             if (nets)
               traces.push({
@@ -153,7 +141,17 @@ export function Viewer({
                 hoverinfo: "skip",
               });
           }
-          return { grid, label, traces };
+          return {
+            raw,
+            grid,
+            metric,
+            chartIndex: index,
+            color,
+            visible,
+            label,
+            traces,
+            traceCount: traces.length,
+          };
         });
       }),
     [selected, charts, unit, motor, multi, comparing, nets],
@@ -252,16 +250,19 @@ export function Viewer({
                 title: { text: label },
               },
               camera,
+              hovermode: false,
             },
           },
           { responsive: true, scrollZoom: true, displaylogo: false },
         );
-        if (active)
+        if (active) {
           rendered.current = {
             plot,
             purge: () => P.purge(el),
             revision: view.revision,
           };
+          setPlot(plot);
+        }
       })
       .catch(() => {
         if (active)
@@ -338,10 +339,27 @@ export function Viewer({
             No overlapping measurements at adjacent voltages for {l.label}.
           </p>
         ))}
-      {hasFaces && <div ref={graph} className="sweep-graph" />}
+      {hasFaces && (
+        <div className="sweep-graph-shell">
+          <div ref={graph} className="sweep-graph" />
+          {plot && (
+            <SweepCursor
+              plot={plot}
+              layers={layers}
+              names={charts.map(
+                ({ id }, index) =>
+                  entries.find((entry) => entry.id === id)?.name ??
+                  `Chart ${index + 1}`,
+              )}
+              unit={unit}
+            />
+          )}
+        </div>
+      )}
       {error && <p role="alert">{error}</p>}
       <p>
-        Drag to rotate · Scroll to zoom · Shift-drag to pan · Hover for values
+        Drag to rotate · Scroll to zoom · Shift-drag to pan · Click a point to
+        lock the cursor
       </p>
       {charts.map(({ id, rows }, index) => (
         <details key={id}>
