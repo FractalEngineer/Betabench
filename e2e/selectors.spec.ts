@@ -152,6 +152,27 @@ test("FC settings validate whole numbers and save only checked changes", async (
   await expect(cells).toBeDisabled();
   await expect(serial).toBeDisabled();
   await expect(apply).toBeDisabled();
+  const detect = panel.getByLabel("VBat detection in centivolts");
+  const maximum = panel.getByLabel("VBat maximum in centivolts");
+  await expect(detect).toHaveValue("220");
+  await expect(maximum).toHaveValue("435");
+  await panel.getByLabel("VBat detection (cV)").check();
+  await expect(commands).toHaveText(
+    "set vbat_detect_cell_voltage = 220\nsave noreboot",
+  );
+  await panel.getByLabel("VBat maximum (cV)").check();
+  await expect(commands).toHaveText(
+    "set vbat_detect_cell_voltage = 220\nset vbat_max_cell_voltage = 435\nsave noreboot",
+  );
+  for (const value of ["220", "501", "435.5"]) {
+    await maximum.fill(value);
+    await expect(apply).toBeDisabled();
+  }
+  await maximum.fill("435");
+  await apply.click();
+  await expect(panel.getByRole("status")).toContainText("Bench changes saved");
+  await expect(detect).toBeDisabled();
+  await expect(maximum).toBeDisabled();
   await panel.getByLabel("GPS").check();
   await panel.getByLabel("Force battery cell count").check();
   await expect(commands).toHaveText(

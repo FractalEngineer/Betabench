@@ -1,3 +1,5 @@
+import { SweepLibrary, useSweeps } from "./SweepLibrary";
+import { startVoltage, lostBattery } from "./sweep";
 import {
   chartEfficiency,
   chartPattern,
@@ -26,6 +28,7 @@ import {
 } from "react";
 import {
   Activity,
+  Box,
   ArrowDownToLine,
   ArrowUpFromLine,
   Cable,
@@ -105,9 +108,9 @@ function cliLines(text: string): CliLine[] {
     .map((line) => ({ kind: "out" as const, text: line }));
 }
 export default function App() {
-  const [tab, setTab] = useState<"bench" | "history" | "calibration" | "cli">(
-    "bench",
-  );
+  const [tab, setTab] = useState<
+    "bench" | "history" | "sweeps" | "calibration" | "cli"
+  >("bench");
   const [profiles, setProfiles] = useState<Profile[]>(presets);
   const [profile, setProfile] = useState<Profile>(structuredClone(presets[0]));
   const [device, setDevice] = useState<BenchDevice>();
@@ -120,6 +123,7 @@ export default function App() {
   const [error, setError] = useState("");
   const [sample, setSample] = useState<Partial<Sample>>({});
   const [activeRun, setActiveRun] = useState<Run>();
+  const sweeps = useSweeps();
   const [runs, setRuns] = useState<Run[]>([]);
   const [editingRunId, setEditingRunId] = useState<string>();
   const [runNotesDraft, setRunNotesDraft] = useState("");
@@ -248,9 +252,6 @@ export default function App() {
   useEffect(() => {
     setLiveZoom(undefined);
   }, [activeRun?.id, device?.identity.uid]);
-  useEffect(() => {
-    setHistoryZoom(undefined);
-  }, [overlays.join("\u0000")]);
   useEffect(() => {
     if (tab !== "history") {
       skipRunNotesSave.current = false;
@@ -1065,15 +1066,14 @@ export default function App() {
   }
   function captureWarnings(run: Run) {
     const lost = run.samples.filter(
-      (s) =>
-        s.reportedCurrent !== undefined &&
-        (s.cellCount === 0 || s.batteryState === 3 || s.batteryState === 4),
+      (s) => s.reportedCurrent !== undefined && lostBattery(s),
     );
     if (!lost.length) return null;
     return (
       <span className="rate-hint">
         FC lost battery detection at {(lost[0].t / 1000).toFixed(2)} s. Current
-        and power unavailable for {lost.length} samples. Check supply rebound.
+        and power unavailable for {lost.length} samples. Check VBat detection
+        thresholds and supply sag or rebound.
       </span>
     );
   }
@@ -1155,6 +1155,7 @@ export default function App() {
             [
               ["bench", "Test bench", <SlidersHorizontal size={17} />],
               ["history", "Run history", <Activity size={17} />],
+              ["sweeps", "3D charts", <Box size={17} />],
               ["calibration", "Calibration", <Scale size={17} />],
               ["cli", "CLI", <Terminal size={17} />],
             ] as const
@@ -1172,6 +1173,9 @@ export default function App() {
             >
               {icon}
               <span className="nav-label">{label}</span>
+              {key === "sweeps" && (
+                <span className="count">{sweeps.entries.length}</span>
+              )}
               {key === "history" && (
                 <span className="count">{runs.length}</span>
               )}
@@ -1213,31 +1217,13 @@ export default function App() {
                 ? "Test bench"
                 : tab === "history"
                   ? "Run history"
-                  : tab === "calibration"
-                    ? "Calibration"
-                    : "Betaflight CLI"}
+                  : tab === "sweeps"
+                    ? "3D charts"
+                    : tab === "calibration"
+                      ? "Calibration"
+                      : "Betaflight CLI"}
             </h1>
             {tab === "calibration" && devButton}
-            {tab === "history" && (
-              <label
-                className="topbar-select"
-                title="Select every saved run for comparison and bulk download"
-              >
-                <input
-                  ref={selectAllRuns}
-                  type="checkbox"
-                  aria-label="Select all saved runs"
-                  disabled={!runs.length}
-                  checked={allRunsSelected}
-                  onChange={(event) =>
-                    setOverlays(
-                      event.target.checked ? runs.map((run) => run.id) : [],
-                    )
-                  }
-                />
-                <span>Select all</span>
-              </label>
-            )}
           </div>
           <div className="actions">
             <span className="pill">
@@ -1825,6 +1811,51 @@ export default function App() {
                       )}
                     </div>
                   </div>
+                  <div className="actions library-selection">
+                    <label
+                      className="topbar-select"
+                      title="Select or clear all saved runs for comparison, 3D charts and download"
+                    >
+                      <input
+                        ref={selectAllRuns}
+                        type="checkbox"
+                        aria-label="Select all saved runs"
+                        disabled={!runs.length}
+                        checked={allRunsSelected}
+                        onChange={(event) =>
+                          setOverlays(
+                            event.target.checked
+                              ? runs.map((run) => run.id)
+                              : [],
+                          )
+                        }
+                      />
+                      <span>
+                        {allRunsSelected ? "Unselect all" : "Select all"} (
+                        {selectedRuns.length}/{runs.length})
+                      </span>
+                    </label>
+                    <button
+                      disabled={
+                        running ||
+                        busy ||
+                        sweeps.busy ||
+                        selectedRuns.length < 3
+                      }
+                      title="Select at least three complete runs at different starting voltages"
+                      onClick={() =>
+                        void sweeps.create(selectedRuns, () =>
+                          switchTab("sweeps"),
+                        )
+                      }
+                    >
+                      <Box size={16} /> Make 3D VBat chart
+                    </button>
+                    {selectedRuns.length < 3 && (
+                      <small>Select at least 3 runs</small>
+                    )}
+                    {sweeps.error && <span role="alert">{sweeps.error}</span>}
+                  </div>
                   <div className="run-list">
                     {runs.map((r) => {
                       const overlayIndex = overlays.indexOf(r.id);
@@ -1877,6 +1908,7 @@ export default function App() {
                             <p>
                               {new Date(r.startedAt).toLocaleString()} · M
                               {r.selected.map((n) => n + 1).join(", M")} ·{" "}
+                              {startVoltage(r)?.toFixed(2) ?? "—"} V start ·{" "}
                               {r.samples.length} samples
                               {r.achievedSampleRateHz !== undefined ? (
                                 <>
@@ -2061,6 +2093,15 @@ export default function App() {
                 </>
               )}
             </section>
+          )}
+          {tab === "sweeps" && (
+            <SweepLibrary
+              library={sweeps}
+              unit={loadUnit}
+              theme={theme}
+              disabled={running || busy}
+              goToRuns={() => switchTab("history")}
+            />
           )}
           {tab === "calibration" && (
             <div className="loadcell-grid">

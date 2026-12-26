@@ -13,11 +13,13 @@
   "dependencies": {
     "idb": "^8.0.3",
     "lucide-react": "^0.468.0",
+    "plotly.js-gl3d-dist-min": "^3.7.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",
+    "@types/plotly.js": "^3.0.16",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@types/w3c-web-serial": "^1.0.8",

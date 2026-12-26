@@ -317,3 +317,58 @@ export async function persistCalibration(
 ) {
   await (await db()).put("calibrations", calibration, uid);
 }
+
+// Keep a snapshot independent of edits and deletions in the run library.
+// Listing charts only reads their small directory entries.
+export type SweepEntry = {
+  id: string;
+  name: string;
+  createdAt?: string;
+  description?: string;
+};
+let sweepConnection: ReturnType<typeof openDB> | undefined;
+const sweepDB = () =>
+  (sweepConnection ??= openDB("betabench-sweeps", 1, {
+    upgrade(db) {
+      db.createObjectStore("directory", { keyPath: "id" });
+      db.createObjectStore("snapshots");
+    },
+  }));
+export const sweepStore = {
+  async list(): Promise<SweepEntry[]> {
+    const entries: SweepEntry[] = await (await sweepDB()).getAll("directory");
+    return entries.sort((a, b) =>
+      (b.createdAt ?? "").localeCompare(a.createdAt ?? ""),
+    );
+  },
+  async read(id: string): Promise<Run[]> {
+    return (await sweepDB()).get("snapshots", id);
+  },
+  async save(entry: SweepEntry, runs: Run[]) {
+    const tx = (await sweepDB()).transaction(
+      ["directory", "snapshots"],
+      "readwrite",
+    );
+    tx.objectStore("directory").add(entry);
+    tx.objectStore("snapshots").add(runs, entry.id);
+    await tx.done;
+  },
+  async rename(id: string, title: string) {
+    const name = title.trim();
+    if (!name) throw Error("Enter a chart title.");
+    const tx = (await sweepDB()).transaction("directory", "readwrite");
+    const entry = await tx.store.get(id);
+    if (!entry) throw Error("Saved chart not found.");
+    await tx.store.put({ ...entry, name });
+    await tx.done;
+  },
+  async remove(id: string) {
+    const tx = (await sweepDB()).transaction(
+      ["directory", "snapshots"],
+      "readwrite",
+    );
+    tx.objectStore("directory").delete(id);
+    tx.objectStore("snapshots").delete(id);
+    await tx.done;
+  },
+};

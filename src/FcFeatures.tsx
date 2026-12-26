@@ -13,6 +13,45 @@ const cleanupOptions = [
   ["Magnetometer", "set mag_hardware = NONE"],
 ];
 
+const featureOptions = [
+  {
+    key: "force_battery_cell_count",
+    label: "Force battery cell count",
+    input: "Cell count",
+    min: 0,
+    max: 24,
+    initial: "1",
+    tip: "Use 1–24 cells for the active battery profile or 0 for automatic detection. This does not override battery detection.",
+  },
+  {
+    key: "vbat_detect_cell_voltage",
+    label: "VBat detection (cV)",
+    input: "VBat detection in centivolts",
+    min: 0,
+    max: 2000,
+    initial: "220",
+    tip: "vbat_detect_cell_voltage · 220 = 2.20 V. Lower threshold for a regulated 1S bench supply. Above twice this value, USB power may be detected as a battery. Restore before flight.",
+  },
+  {
+    key: "vbat_max_cell_voltage",
+    label: "VBat maximum (cV)",
+    input: "VBat maximum in centivolts",
+    min: 100,
+    max: 500,
+    initial: "435",
+    tip: "vbat_max_cell_voltage · 435 = 4.35 V. Upper 1S detection threshold for supply rebound. Affects automatic cell count. Keep above the profile minimum and at least as high as full and warning voltages. Restore before flight.",
+  },
+  {
+    key: "serial_update_rate_hz",
+    label: "Serial task (Hz)",
+    input: "Serial task rate in Hz",
+    min: 100,
+    max: 2000,
+    initial: "500",
+    tip: "Use 100–2000 Hz. Start at 500 Hz for bench logging.",
+  },
+];
+
 type Props = {
   focusSerial: boolean;
   locked: boolean;
@@ -39,21 +78,25 @@ export function FcFeatures({
   rebootFc,
 }: Props) {
   const [cleanup, setCleanup] = useState<string[]>([]);
-  const [useCells, setUseCells] = useState(false);
-  const [cells, setCells] = useState("1");
-  const [useSerial, setUseSerial] = useState(false);
-  const [serial, setSerial] = useState("500");
+  const [enabled, setEnabled] = useState<string[]>([]);
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(featureOptions.map((o) => [o.key, o.initial])),
+  );
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
-  const invalidCells = useCells && !validInteger(cells, 0, 24);
-  const invalidSerial = useSerial && !validInteger(serial, 100, 2000);
-  const settings: string[] = [];
-  if (!invalidCells && !invalidSerial) {
-    if (useCells)
-      settings.push("set force_battery_cell_count = " + Number(cells));
-    if (useSerial)
-      settings.push("set serial_update_rate_hz = " + Number(serial));
-  }
+  const checked = featureOptions.filter((o) => enabled.includes(o.key));
+  const invalid = checked.filter(
+    (o) => !validInteger(values[o.key], o.min, o.max),
+  );
+  const reversed =
+    enabled.includes("vbat_detect_cell_voltage") &&
+    enabled.includes("vbat_max_cell_voltage") &&
+    Number(values.vbat_detect_cell_voltage) >=
+      Number(values.vbat_max_cell_voltage);
+  const settings =
+    invalid.length || reversed
+      ? []
+      : checked.map((o) => "set " + o.key + " = " + Number(values[o.key]));
 
   async function perform(action: () => Promise<void>, success: string) {
     if (busy || locked) return;
@@ -75,10 +118,7 @@ export function FcFeatures({
     void perform(async () => {
       await applySettings(commands);
       if (group === "cleanup") setCleanup([]);
-      else {
-        setUseCells(false);
-        setUseSerial(false);
-      }
+      else setEnabled([]);
     }, "Bench changes saved. Reboot the FC to apply.");
   }
 
@@ -108,13 +148,17 @@ export function FcFeatures({
       </div>
       <div className="feature-groups">
         <div>
-          <h3>Free resources</h3>
-          <p className="subtle">
-            Disable unused features for the bench. Back up the FC first.
-          </p>
+          <h3 title="Disable unused features for the bench. Back up the FC first.">
+            Free resources
+          </h3>
           <div className="cleanup-options">
             {cleanupOptions.map(([label, command]) => (
-              <label key={command}>
+              <label
+                key={command}
+                title={
+                  "Disable " + label + " on the bench. CLI command — " + command
+                }
+              >
                 <input
                   type="checkbox"
                   checked={cleanup.includes(command)}
@@ -145,63 +189,54 @@ export function FcFeatures({
           </button>
         </div>
         <div>
-          <h3>Set features</h3>
-          <p className="subtle">
-            Check the settings to write. Values shown are suggestions until
-            applied.
-          </p>
-          <div className="feature-setting">
-            <label>
-              <input
-                type="checkbox"
-                checked={useCells}
-                disabled={busy}
-                onChange={(event) => setUseCells(event.target.checked)}
-              />
-              Force battery cell count
-            </label>
-            <input
-              type="number"
-              min={0}
-              max={24}
-              step={1}
-              aria-label="Cell count"
-              disabled={!useCells || busy}
-              value={cells}
-              aria-invalid={invalidCells}
-              onChange={(event) => setCells(event.target.value)}
-            />
-          </div>
-          <p className="subtle" role={invalidCells ? "alert" : undefined}>
-            Use 1–24 cells for the active battery profile or 0 for automatic
-            detection. Voltage rebound can still interrupt current sensing.
-          </p>
-          <div className="feature-setting">
-            <label>
-              <input
-                type="checkbox"
-                autoFocus={focusSerial}
-                checked={useSerial}
-                disabled={busy}
-                onChange={(event) => setUseSerial(event.target.checked)}
-              />
-              Serial task (Hz)
-            </label>
-            <input
-              type="number"
-              min={100}
-              max={2000}
-              step={1}
-              aria-label="Serial task rate in Hz"
-              disabled={!useSerial || busy}
-              value={serial}
-              aria-invalid={invalidSerial}
-              onChange={(event) => setSerial(event.target.value)}
-            />
-          </div>
-          <p className="subtle" role={invalidSerial ? "alert" : undefined}>
-            Use 100–2000 Hz. Start at 500 Hz for bench logging.
-          </p>
+          <h3 title="Only checked settings are written. Prefilled values are suggestions, not readings from the FC.">
+            Set features
+          </h3>
+          {featureOptions.map((o) => {
+            const selected = enabled.includes(o.key);
+            const bad = invalid.includes(o);
+            return (
+              <div key={o.key} title={o.tip} className="feature-setting">
+                <label>
+                  <input
+                    type="checkbox"
+                    autoFocus={focusSerial && o.key === "serial_update_rate_hz"}
+                    checked={selected}
+                    disabled={busy}
+                    onChange={(e) =>
+                      setEnabled(
+                        e.target.checked
+                          ? [...enabled, o.key]
+                          : enabled.filter((key) => key !== o.key),
+                      )
+                    }
+                  />
+                  {o.label}
+                </label>
+                <input
+                  type="number"
+                  min={o.min}
+                  max={o.max}
+                  step={1}
+                  aria-label={o.input}
+                  disabled={!selected || busy}
+                  value={values[o.key]}
+                  aria-invalid={bad || (reversed && o.key.startsWith("vbat_"))}
+                  onChange={(e) =>
+                    setValues({ ...values, [o.key]: e.target.value })
+                  }
+                />
+              </div>
+            );
+          })}
+          {invalid.map((o) => (
+            <span role="alert" key={o.key}>
+              {o.label} requires a whole number from {o.min} to {o.max}.
+            </span>
+          ))}
+          {reversed && (
+            <span role="alert">VBat detection must be below the maximum.</span>
+          )}
           {settings.length > 0 && (
             <pre className="settings-command">
               {[...settings, "save noreboot"].join("\n")}
