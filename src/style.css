@@ -1603,6 +1603,7 @@ pre {
   }
   .sidebar nav {
     display: flex;
+    flex-wrap: wrap;
     gap: 4px;
   }
   .sidebar nav button {
